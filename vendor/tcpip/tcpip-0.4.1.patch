@@ -28,10 +28,24 @@ index f756c7f..904cf9c 100644
  #define MEMP_NUM_TCP_PCB 256                          // Number of simultaneously active TCP PCBs
  #define MEMP_NUM_TCP_PCB_LISTEN 256                   // Number of simultaneously active listening TCP PCBs
 diff --git a/packages/tcpip/wasm/tcp.c b/packages/tcpip/wasm/tcp.c
-index cd80c1b..b9d7d38 100644
+index cd80c1b..81e2092 100644
 --- a/packages/tcpip/wasm/tcp.c
 +++ b/packages/tcpip/wasm/tcp.c
-@@ -58,7 +58,12 @@ err_t recv_tcp_callback(void *arg, struct tcp_pcb *conn, struct pbuf *p, err_t e
+@@ -10,6 +10,13 @@ extern void connected_tcp_connection(struct tcp_pcb *conn);
+ extern void closed_tcp_connection(struct tcp_pcb *conn);
+ extern void receive_tcp_chunk(struct tcp_pcb *conn, const uint8_t *chunk, uint16_t length);
+ extern void sent_tcp_chunk(struct tcp_pcb *conn, uint16_t length);
++extern void failed_tcp_connection(struct tcp_pcb *conn, err_t err);
++
++// lwIP reports a reset or an abort here after it has freed the pcb: arg is the pcb's former address, which only
++// identifies the connection to JavaScript and must not be dereferenced
++void err_tcp_callback(void *arg, err_t err) {
++  failed_tcp_connection((struct tcp_pcb *)arg, err);
++}
+ 
+ EXPORT("update_tcp_receive_buffer")
+ void update_tcp_receive_buffer(struct tcp_pcb *conn, uint16_t length) {
+@@ -58,7 +65,12 @@ err_t recv_tcp_callback(void *arg, struct tcp_pcb *conn, struct pbuf *p, err_t e
      return ERR_OK;
    }
  
@@ -45,6 +59,28 @@ index cd80c1b..b9d7d38 100644
    pbuf_free(p);
  
    return ERR_OK;
+@@ -82,6 +94,10 @@ err_t accept_callback(void *arg, struct tcp_pcb *conn, err_t err) {
+   // Set a sent callback to handle outgoing data acknowledgements
+   tcp_sent(conn, sent_callback);
+ 
++  // Report resets and aborts; an accepted pcb inherits the listener's arg, so it is replaced
++  tcp_arg(conn, conn);
++  tcp_err(conn, err_tcp_callback);
++
+   return ERR_OK;
+ }
+ 
+@@ -142,6 +158,10 @@ struct tcp_pcb *create_tcp_connection(uint8_t *host, int port) {
+   ip4_addr_t ipaddr;
+   IP4_ADDR(&ipaddr, host[0], host[1], host[2], host[3]);
+ 
++  // Report resets and aborts, including a refused connection attempt
++  tcp_arg(conn, conn);
++  tcp_err(conn, err_tcp_callback);
++
+   err_t err = tcp_connect(conn, &ipaddr, port, connected_callback);
+ 
+   if (err != ERR_OK) {
 diff --git a/packages/tcpip/wasm/tun_interface.c b/packages/tcpip/wasm/tun_interface.c
 index 93704e7..59d8429 100644
 --- a/packages/tcpip/wasm/tun_interface.c

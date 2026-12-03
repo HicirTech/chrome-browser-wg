@@ -8,6 +8,7 @@ import { createStack, type NetworkStack, type TcpConnection } from "tcpip";
 import {
   fragmentIpv4,
   hasValidTcpChecksum,
+  isTcpReset,
   isTcpSyn,
   tcpOptionKinds,
   tcpPayloadLength,
@@ -31,6 +32,10 @@ const MAX_SEND_GROWTH_BYTES = 2 * 1024 * 1024;
 /** Collection is not immediate: a closed stack has taken up to five full collections to go. */
 const GC_ATTEMPTS = 50;
 const GC_PAUSE_MS = 20;
+/** No service listens there, so the peer refuses with a reset. */
+const CLOSED_PORT = 10;
+/** A refused attempt is reported at once; before the patch it never was. */
+const FAST_FAILURE_MS = 2000;
 
 /** Bytes 0, 1, ... 250, 0, 1, ...: a byte that goes missing or moves shows at its offset. */
 const pattern = (length: number): Uint8Array => Uint8Array.from({ length }, (_, index) => index % 251);
@@ -239,5 +244,48 @@ describe("tcpip.js with the patched JavaScript", () => {
     }
 
     expect(memory.deref()).toBeUndefined();
+  }, TEST_TIMEOUT_MS);
+});
+
+const outcomeOf = (operation: Promise<unknown>): Promise<string> =>
+  operation.then(
+    () => "succeeded",
+    (cause: unknown) => (cause instanceof Error ? cause.message : String(cause)),
+  );
+
+describe("tcpip.js with connections that end abnormally", () => {
+  test("fails the read and the write of a connection the peer resets", async () => {
+    let resets = 0;
+    const { client, server } = await linkStacks({
+      toClient: (packet) => {
+        resets += isTcpReset(packet) ? 1 : 0;
+        return [packet];
+      },
+    });
+    const accept = await acceptOne(server);
+    const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+    const serverSide = await accept();
+    const writer = connection.writable.getWriter();
+    const reader = connection.readable.getReader();
+
+    await writer.write(new Uint8Array(64 * 1024));
+    // Closing with received data still unread makes lwIP answer with a reset.
+    await serverSide.close();
+    const read = await outcomeOf(reader.read());
+    const write = await outcomeOf(writer.write(new Uint8Array(64 * 1024)));
+
+    expect(resets).toBeGreaterThan(0);
+    expect(read).toStartWith("tcp connection failed");
+    expect(write).toStartWith("tcp connection failed");
+    expect(await outcomeOf(connection.close())).toBe("succeeded");
+  }, TEST_TIMEOUT_MS);
+
+  test("fails a connection attempt the peer refuses at once", async () => {
+    const { client } = await linkStacks();
+    const started = performance.now();
+    const attempt = await outcomeOf(client.tcp.connect({ host: SERVER_ADDRESS, port: CLOSED_PORT }));
+
+    expect(attempt).toBe("tcp failed to connect");
+    expect(performance.now() - started).toBeLessThan(FAST_FAILURE_MS);
   }, TEST_TIMEOUT_MS);
 });

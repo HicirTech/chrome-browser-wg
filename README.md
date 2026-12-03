@@ -114,7 +114,8 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   - hands every pbuf of a chain to JavaScript, so segments that arrive out of order no longer lose stream data;
   - copies each tun packet into a pbuf lwIP owns and frees the binding's buffer, which leaked;
   - sends chained packets, and delivers reassembled UDP datagrams, in one piece;
-  - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling.
+  - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling;
+  - reports a connection lwIP resets or aborts to JavaScript (`failed_tcp_connection`); before, nothing did.
 - To rebuild `tcpip.wasm`, extract WASI SDK 34 (`wasi-sdk-34.0-x86_64-windows.tar.gz` from
   [WebAssembly/wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases)) and run
   `bun scripts/build-tcpip-wasm.ts --wasi-sdk <folder>`. It clones both source trees, applies the patch and compiles
@@ -122,8 +123,11 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 - `bun install` runs `scripts/install-patched-tcpip.ts`, which copies `tcpip.wasm` into `node_modules/tcpip` for tests
   and `bun run`. `scripts/embed-tcpip-wasm.ts` embeds it in the compiled host directly, and explains why tcpip.js
   needs help finding its WASM there.
-- `patches/tcpip@0.4.1.patch`, which bun applies on install (`patchedDependencies`), changes tcpip's JavaScript: a
-  TCP send frees its copy of the data once every byte is queued, which it never did, and a stack gets `close()`,
-  which stops the timer that otherwise keeps it alive; the tunnel calls it when it closes. `scripts/patch-tcpip-js.ts`
-  makes exactly these changes, and its header explains how to regenerate the patch.
+- `patches/tcpip@0.4.1.patch`, which bun applies on install (`patchedDependencies`), changes tcpip's JavaScript:
+  - a TCP send frees its copy of the data once every byte is queued, which it never did;
+  - a stack gets `close()`, which stops the timer that otherwise keeps it alive; the tunnel calls it when it closes;
+  - a connection reported as reset or aborted fails its pending connect, read and write and stays away from
+    WebAssembly from then on. Before, it waited forever, and closing it handed lwIP a pcb lwIP had already freed.
+
+  `scripts/patch-tcpip-js.ts` makes exactly these changes, and its header explains how to regenerate the patch.
 - `tests/host/tcpip-stack.test.ts` covers each change to tcpip.js, and every case fails with the published package.

@@ -3,6 +3,7 @@
 const IPV4_HEADER_BYTES = 20;
 const PROTOCOL_TCP = 6;
 const TCP_FLAG_SYN = 0x02;
+const TCP_FLAG_RST = 0x04;
 const TCP_OPTION_END = 0;
 const TCP_OPTION_NOP = 1;
 const FLAG_MORE_FRAGMENTS = 0x2000;
@@ -53,8 +54,12 @@ const isTcp = (packet: Uint8Array): boolean => packet[9] === PROTOCOL_TCP;
 export const tcpPayloadLength = (packet: Uint8Array): number =>
   isTcp(packet) ? readUint16(packet, 2) - headerLength(packet) - tcpHeaderLength(packet) : 0;
 
-export const isTcpSyn = (packet: Uint8Array): boolean =>
-  isTcp(packet) && ((packet[headerLength(packet) + 13] ?? 0) & TCP_FLAG_SYN) !== 0;
+const hasTcpFlag = (packet: Uint8Array, flag: number): boolean =>
+  isTcp(packet) && ((packet[headerLength(packet) + 13] ?? 0) & flag) !== 0;
+
+export const isTcpSyn = (packet: Uint8Array): boolean => hasTcpFlag(packet, TCP_FLAG_SYN);
+
+export const isTcpReset = (packet: Uint8Array): boolean => hasTcpFlag(packet, TCP_FLAG_RST);
 
 /** The advertised window as it appears on the wire, before any window scaling. */
 export const tcpWindowField = (packet: Uint8Array): number => readUint16(packet, headerLength(packet) + 14);
