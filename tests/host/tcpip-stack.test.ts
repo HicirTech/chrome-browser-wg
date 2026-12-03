@@ -1,8 +1,9 @@
-/** The patched tcpip.wasm (vendor/tcpip) under the conditions a real network brings: reordering, fragments and a
- *  receiver that stops reading. Each case fails with tcpip.js 0.4.1 as published. */
+/** tcpip.js as patched here (vendor/tcpip/tcpip.wasm, patches/tcpip@0.4.1.patch) under the conditions a real network
+ *  brings: reordering, fragments, a receiver that stops reading, long transfers and reconnects. Each case fails with
+ *  tcpip.js 0.4.1 as published. */
 
-import { describe, expect, test } from "bun:test";
-import type { NetworkStack, TcpConnection } from "tcpip";
+import { describe, expect, spyOn, test } from "bun:test";
+import { createStack, type NetworkStack, type TcpConnection } from "tcpip";
 
 import {
   fragmentIpv4,
@@ -23,6 +24,13 @@ const TCP_OPTION_WINDOW_SCALE = 3;
 /** Larger than the 1500-byte packets the test splits at, so the datagram has to be fragmented. */
 const FRAGMENTED_DATAGRAM_BYTES = 3000;
 const FIRST_FRAGMENT_PAYLOAD_BYTES = 1480;
+const SENT_CHUNK_BYTES = 128 * 1024;
+const SENT_CHUNKS = 64;
+/** Far below the 8 MiB the published JavaScript keeps of the chunks above. */
+const MAX_SEND_GROWTH_BYTES = 2 * 1024 * 1024;
+/** Collection is not immediate: a closed stack has taken up to five full collections to go. */
+const GC_ATTEMPTS = 50;
+const GC_PAUSE_MS = 20;
 
 /** Bytes 0, 1, ... 250, 0, 1, ...: a byte that goes missing or moves shows at its offset. */
 const pattern = (length: number): Uint8Array => Uint8Array.from({ length }, (_, index) => index % 251);
@@ -172,5 +180,64 @@ describe("tcpip.js with the patched tcpip.wasm", () => {
 
     expect(syns.length).toBeGreaterThan(0);
     expect(tcpOptionKinds(syns[0] ?? new Uint8Array(0))).toContain(TCP_OPTION_WINDOW_SCALE);
+  }, TEST_TIMEOUT_MS);
+});
+
+/** tcpip offers no handle on a stack's WebAssembly memory; the instantiation it awaits does. */
+const recordInstantiations = () => spyOn(WebAssembly, "instantiateStreaming");
+
+const memoryOfInstantiation = async (spy: ReturnType<typeof recordInstantiations>, index: number): Promise<WebAssembly.Memory> => {
+  const result = spy.mock.results[index];
+
+  if (result?.type !== "return") {
+    throw new Error(`no WebAssembly instantiation ${index}`);
+  }
+
+  const { instance } = await result.value;
+  return instance.exports.memory as WebAssembly.Memory;
+};
+
+describe("tcpip.js with the patched JavaScript", () => {
+  test("frees its copy of what a TCP connection sends", async () => {
+    const instantiations = recordInstantiations();
+
+    try {
+      const { client, server } = await linkStacks();
+      const clientMemory = await memoryOfInstantiation(instantiations, 0);
+      const accept = await acceptOne(server);
+      const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+      const drained = accept().then(readAll);
+      const writer = connection.writable.getWriter();
+      const before = clientMemory.buffer.byteLength;
+
+      for (let chunk = 0; chunk < SENT_CHUNKS; chunk += 1) {
+        await writer.write(new Uint8Array(SENT_CHUNK_BYTES));
+      }
+
+      await writer.close();
+
+      expect((await drained).length).toBe(SENT_CHUNKS * SENT_CHUNK_BYTES);
+      expect(clientMemory.buffer.byteLength - before).toBeLessThan(MAX_SEND_GROWTH_BYTES);
+    } finally {
+      instantiations.mockRestore();
+    }
+  }, TEST_TIMEOUT_MS);
+
+  test("lets a closed stack's WebAssembly instance be garbage-collected", async () => {
+    const instantiations = recordInstantiations();
+    const memory = await (async () => {
+      const stack = await createStack();
+      stack.close();
+      return new WeakRef(await memoryOfInstantiation(instantiations, 0));
+    })();
+    instantiations.mockClear();
+    instantiations.mockRestore();
+
+    for (let attempt = 0; attempt < GC_ATTEMPTS && memory.deref() !== undefined; attempt += 1) {
+      await Bun.sleep(GC_PAUSE_MS);
+      Bun.gc(true);
+    }
+
+    expect(memory.deref()).toBeUndefined();
   }, TEST_TIMEOUT_MS);
 });

@@ -149,6 +149,7 @@ export const openTunnel = async (config: WgConfig, options: TunnelOptions): Prom
     peer.close();
     socket.close();
     tunReader.cancel().catch(() => undefined);
+    stack.close();
   };
 
   pumpOutbound(tunReader, peer, mss).catch((cause: unknown) => options.log(`tunnel: outbound pump stopped: ${describeError(cause)}`));

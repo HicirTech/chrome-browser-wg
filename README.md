@@ -48,8 +48,9 @@ routed tab ─► Chrome PAC script ─► 127.0.0.1:<random port>  HTTP proxy, 
 1. `bun install --frozen-lockfile`
 2. `bun run build`
 
-The build writes `dist/extension` (load it unpacked) and `dist/host/wg-split-host.exe`. Step 1 also copies the patched
-tcpip build into `node_modules` (see Development); with `--ignore-scripts` the tests run against tcpip's published one.
+The build writes `dist/extension` (load it unpacked) and `dist/host/wg-split-host.exe`. Step 1 also patches tcpip's
+JavaScript and copies the patched `tcpip.wasm` into `node_modules` (see Development); with `--ignore-scripts` the tests
+run against tcpip's published WebAssembly.
 
 On an SMB share such as `W:`, Bun cannot replace `bun.lock` in place. To change dependencies there, run
 `bun install --lockfile-only` in a copy of `package.json` on a local disk, copy the new `bun.lock` back, then run
@@ -96,12 +97,9 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 - WebRTC does not use the proxy, so a page can still learn the real address that way.
 - From mainland China, plain WireGuard is often interfered with; nothing here disguises it.
 - `wg-split-host.exe` is large (about 86 MB) because the Bun runtime is compiled in.
-- tcpip.js's JavaScript, used as published, never frees its copy of the data a connection sends, and a stack cannot
-  be shut down. The host's memory therefore grows with the traffic sent through the tunnel and with each reconnect
-  within one run; the host exits, and frees all of it, whenever no site needs the tunnel.
 - Names are resolved over UDP only. A truncated DNS reply, rare for IPv4 addresses, fails the lookup.
 - Tested against one real server so far, a wg-easy server: the handshake, DNS inside the tunnel, plain HTTP, and HTTPS
-  through the proxy, including a 5 MB download.
+  through the proxy, including a 5 MB download and 3 MB uploads.
 
 ## Development
 
@@ -117,12 +115,15 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   - copies each tun packet into a pbuf lwIP owns and frees the binding's buffer, which leaked;
   - sends chained packets, and delivers reassembled UDP datagrams, in one piece;
   - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling.
-
-  `tests/host/tcpip-stack.test.ts` covers each change, and every case fails with the published build.
-- To rebuild it, extract WASI SDK 34 (`wasi-sdk-34.0-x86_64-windows.tar.gz` from
+- To rebuild `tcpip.wasm`, extract WASI SDK 34 (`wasi-sdk-34.0-x86_64-windows.tar.gz` from
   [WebAssembly/wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases)) and run
   `bun scripts/build-tcpip-wasm.ts --wasi-sdk <folder>`. It clones both source trees, applies the patch and compiles
   the way tcpip.js's Makefile does, without make; the output is the same byte for byte.
-- `bun install` runs `scripts/install-patched-tcpip.ts`, which copies the build into `node_modules/tcpip` for tests
+- `bun install` runs `scripts/install-patched-tcpip.ts`, which copies `tcpip.wasm` into `node_modules/tcpip` for tests
   and `bun run`. `scripts/embed-tcpip-wasm.ts` embeds it in the compiled host directly, and explains why tcpip.js
   needs help finding its WASM there.
+- `patches/tcpip@0.4.1.patch`, which bun applies on install (`patchedDependencies`), changes tcpip's JavaScript: a
+  TCP send frees its copy of the data once every byte is queued, which it never did, and a stack gets `close()`,
+  which stops the timer that otherwise keeps it alive; the tunnel calls it when it closes. `scripts/patch-tcpip-js.ts`
+  makes exactly these changes, and its header explains how to regenerate the patch.
+- `tests/host/tcpip-stack.test.ts` covers each change to tcpip.js, and every case fails with the published package.

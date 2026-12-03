@@ -121,6 +121,7 @@ export const startFakeWireGuardServer = async (): Promise<FakeWireGuardServer> =
     close: () => {
       socket.close();
       tunReader.cancel().catch(() => undefined);
+      stack.close();
     },
   };
 };
