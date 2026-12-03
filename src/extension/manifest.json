@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "WG Split",
+  "description": "按网站或全局，把浏览器流量送进 WireGuard 隧道；隧道由本地配套客户端运行。",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7BBhntKEwYRydHcBgUqh+WjxIICqBdkZpWqxzeA1+1JesnchlsoL9J2Iyi4xeLjLfsc/JhYFkURzs/zhZ3kEXgdbingOrFaKXuh6njvD0+Y5Zx/XGZPDVd+VaUpLfx5f06ZEOcxVJLj8jI4wVaygYeK9LM9N+KYyekVQ6O9+z5UAhqDsj6wpEoQRBP/8LQh0GAkSVESiFMRtoC5gqCvmzuOFBD0nWoSLGoS0Jt8j9qGSQAWUVj4n/nSC0GSRRaSwLauXa1Bw/2AErvmXJEVnEcGctskpBCp6AivkKCoYa+u5KnO0Xk3PP5WKCmwfOGRusEzxL3hjEi725U2hP9mQoQIDAQAB",
+  "permissions": [
+    "nativeMessaging",
+    "proxy",
+    "scripting",
+    "storage",
+    "webRequest",
+    "webRequestAuthProvider"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "WG Split",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png"
+    }
+  },
+  "options_page": "options.html",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

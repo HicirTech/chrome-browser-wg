@@ -1,0 +1,6 @@
+node_modules/
+dist/
+*.log
+release/
+# WireGuard configs carry private keys.
+*.conf

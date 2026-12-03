@@ -1,0 +1,150 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { connect as connectTcp, type Socket } from "node:net";
+
+import { parseCidr, parseIpAddress } from "../../src/host/net/ip-address";
+import { startProxyServer, type ProxyServer } from "../../src/host/proxy/http-proxy";
+import { basicAuthorization } from "../../src/host/proxy/request-head";
+import { openTunnel, TunnelError, type Tunnel } from "../../src/host/tunnel/tunnel";
+import type { WgConfig } from "../../src/host/wg-config";
+import { generatePrivateKey } from "../../src/host/wireguard/crypto";
+import { ECHO_HOST, ECHO_PORT, HTTP_BODY, startFakeWireGuardServer, type FakeWireGuardServer } from "../fakes/wireguard-server";
+
+const TEST_TIMEOUT_MS = 30 * 1000;
+const AUTHORIZATION = basicAuthorization("wg-split", "test-password");
+
+const clientConfig = (server: FakeWireGuardServer, overrides: Partial<WgConfig> = {}): WgConfig => ({
+  privateKey: generatePrivateKey(),
+  addresses: [parseCidr("10.8.0.5/24")!],
+  dnsServers: [parseIpAddress("10.8.0.1")!],
+  mtu: 1420,
+  peerPublicKey: server.publicKey,
+  presharedKey: null,
+  endpoint: { host: "127.0.0.1", port: server.port },
+  allowedIps: [parseCidr("0.0.0.0/0")!],
+  persistentKeepaliveSeconds: null,
+  ...overrides,
+});
+
+const readUntil = (socket: Socket, isComplete: (text: string) => boolean): Promise<string> =>
+  new Promise((resolve, reject) => {
+    let text = "";
+    socket.on("data", (chunk: Buffer) => {
+      text += chunk.toString("latin1");
+
+      if (isComplete(text)) {
+        resolve(text);
+      }
+    });
+    socket.on("error", reject);
+    socket.on("close", () => resolve(text));
+  });
+
+const openProxyConnection = async (proxy: ProxyServer): Promise<Socket> => {
+  const socket = connectTcp(proxy.port, "127.0.0.1");
+  await new Promise((resolve) => socket.once("connect", resolve));
+  return socket;
+};
+
+describe("tunnel and proxy over a local WireGuard server", () => {
+  let server: FakeWireGuardServer;
+  let tunnel: Tunnel;
+  let proxy: ProxyServer;
+
+  beforeAll(async () => {
+    server = await startFakeWireGuardServer();
+    tunnel = await openTunnel(clientConfig(server), { onPeerEvent: () => undefined, log: () => undefined });
+    proxy = await startProxyServer(tunnel.connect, AUTHORIZATION, () => undefined);
+  });
+
+  afterAll(() => {
+    proxy.close();
+    tunnel.close();
+    server.close();
+  });
+
+  test("resolves a name with the tunnel's DNS and echoes bytes over TCP", async () => {
+    const connection = await tunnel.connect(ECHO_HOST, ECHO_PORT);
+    const writer = connection.writable.getWriter();
+    const reader = connection.readable.getReader();
+
+    await writer.write(new TextEncoder().encode("ping"));
+    const { value } = await reader.read();
+    await connection.close();
+
+    expect(new TextDecoder().decode(value)).toBe("ping");
+    expect(tunnel.stats().lastHandshakeAt).not.toBeNull();
+  }, TEST_TIMEOUT_MS);
+
+  test("tunnels a CONNECT request with the right credentials", async () => {
+    const socket = await openProxyConnection(proxy);
+    const reply = readUntil(socket, (text) => text.endsWith("ping"));
+
+    socket.write(`CONNECT ${ECHO_HOST}:${ECHO_PORT} HTTP/1.1\r\nHost: ${ECHO_HOST}:${ECHO_PORT}\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+    socket.write("ping");
+    const text = await reply;
+    socket.destroy();
+
+    expect(text).toBe("HTTP/1.1 200 Connection Established\r\n\r\nping");
+  }, TEST_TIMEOUT_MS);
+
+  test("forwards a plain HTTP request in absolute form", async () => {
+    const socket = await openProxyConnection(proxy);
+    const reply = readUntil(socket, (text) => text.endsWith(HTTP_BODY));
+
+    socket.write(`GET http://${ECHO_HOST}/ HTTP/1.1\r\nHost: ${ECHO_HOST}\r\nProxy-Authorization: ${AUTHORIZATION}\r\nProxy-Connection: keep-alive\r\n\r\n`);
+    const text = await reply;
+    socket.destroy();
+
+    expect(text.startsWith("HTTP/1.1 200 OK")).toBe(true);
+    expect(text.endsWith(HTTP_BODY)).toBe(true);
+  }, TEST_TIMEOUT_MS);
+
+  test("asks for credentials and serves nothing without them", async () => {
+    const socket = await openProxyConnection(proxy);
+    const reply = readUntil(socket, () => false);
+
+    socket.write(`CONNECT ${ECHO_HOST}:${ECHO_PORT} HTTP/1.1\r\nHost: ${ECHO_HOST}:${ECHO_PORT}\r\n\r\n`);
+    const text = await reply;
+
+    expect(text.startsWith("HTTP/1.1 407 Proxy Authentication Required")).toBe(true);
+    expect(text).toContain('Proxy-Authenticate: Basic realm="wg-split"');
+  }, TEST_TIMEOUT_MS);
+
+  test("reports a name the tunnel's DNS does not know, and the proxy answers 502", async () => {
+    const failure = await tunnel.connect("missing.test", ECHO_PORT).catch((cause: unknown) => cause);
+    const socket = await openProxyConnection(proxy);
+    const reply = readUntil(socket, () => false);
+    socket.write(`CONNECT missing.test:443 HTTP/1.1\r\nHost: missing.test:443\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+
+    expect(failure).toBeInstanceOf(TunnelError);
+    expect((failure as TunnelError).kind).toBe("dns_failed");
+    expect((failure as TunnelError).message).toBe("missing.test does not exist");
+    expect((await reply).startsWith("HTTP/1.1 502 Bad Gateway")).toBe(true);
+  }, TEST_TIMEOUT_MS);
+});
+
+describe("a tunnel whose AllowedIPs cover only the server's network", () => {
+  test("refuses destinations outside AllowedIPs, and the proxy answers 403", async () => {
+    const server = await startFakeWireGuardServer();
+    const tunnel = await openTunnel(clientConfig(server, { allowedIps: [parseCidr("10.8.0.0/24")!] }), {
+      onPeerEvent: () => undefined,
+      log: () => undefined,
+    });
+    const proxy = await startProxyServer(tunnel.connect, AUTHORIZATION, () => undefined);
+
+    try {
+      const refusal = await tunnel.connect("1.1.1.1", 80).catch((cause: unknown) => cause);
+      const socket = await openProxyConnection(proxy);
+      const reply = readUntil(socket, () => false);
+      socket.write(`CONNECT 1.1.1.1:443 HTTP/1.1\r\nHost: 1.1.1.1:443\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+
+      expect(refusal).toBeInstanceOf(TunnelError);
+      expect((refusal as TunnelError).kind).toBe("address_not_allowed");
+      expect((await reply).startsWith("HTTP/1.1 403 Forbidden")).toBe(true);
+    } finally {
+      proxy.close();
+      tunnel.close();
+      server.close();
+    }
+  }, TEST_TIMEOUT_MS);
+});
