@@ -48,7 +48,8 @@ routed tab ─► Chrome PAC script ─► 127.0.0.1:<random port>  HTTP proxy, 
 1. `bun install --frozen-lockfile`
 2. `bun run build`
 
-The build writes `dist/extension` (load it unpacked) and `dist/host/wg-split-host.exe`.
+The build writes `dist/extension` (load it unpacked) and `dist/host/wg-split-host.exe`. Step 1 also copies the patched
+tcpip build into `node_modules` (see Development); with `--ignore-scripts` the tests run against tcpip's published one.
 
 On an SMB share such as `W:`, Bun cannot replace `bun.lock` in place. To change dependencies there, run
 `bun install --lockfile-only` in a copy of `package.json` on a local disk, copy the new `bun.lock` back, then run
@@ -95,14 +96,12 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 - WebRTC does not use the proxy, so a page can still learn the real address that way.
 - From mainland China, plain WireGuard is often interfered with; nothing here disguises it.
 - `wg-split-host.exe` is large (about 86 MB) because the Bun runtime is compiled in.
-- Each routed TCP connection moves at most one 5,840-byte window per round trip, about 70 KB/s at 80 ms: tcpip.js
-  0.4.1 builds lwIP with `TCP_WND = 4 * TCP_MSS` and no window scaling. Pages load; large downloads and video are slow.
-- tcpip.js 0.4.1 never frees its copy of a packet that arrives on the tun interface, and a stack cannot be shut down.
-  The host's memory therefore grows with the traffic received through the tunnel and with every reconnect; it is
-  released when the browser exits and the host with it.
+- tcpip.js's JavaScript, used as published, never frees its copy of the data a connection sends, and a stack cannot
+  be shut down. The host's memory therefore grows with the traffic sent through the tunnel and with each reconnect
+  within one run; the host exits, and frees all of it, whenever no site needs the tunnel.
 - Names are resolved over UDP only. A truncated DNS reply, rare for IPv4 addresses, fails the lookup.
-- Tested against one real server so far: a wg-easy server, with the handshake, DNS inside the tunnel, plain HTTP and
-  HTTPS through the proxy.
+- Tested against one real server so far, a wg-easy server: the handshake, DNS inside the tunnel, plain HTTP, and HTTPS
+  through the proxy, including a 5 MB download.
 
 ## Development
 
@@ -112,5 +111,18 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 - `tests/fakes/wireguard-server.ts` is a WireGuard server on a real localhost UDP socket in front of a second
   tcpip.js stack. `tests/host/tunnel-proxy.test.ts` runs proxy → tunnel → server → DNS, echo and HTTP services end
   to end.
-- `scripts/embed-tcpip-wasm.ts` explains the build-time patch that lets tcpip.js find its WASM inside the
-  compiled executable.
+- `vendor/tcpip/tcpip.wasm` replaces the WebAssembly half of tcpip.js 0.4.1, the version `package.json` pins. It is
+  built from tcpip.js's 0.4.1 release commit and lwIP 2.2.0 with `vendor/tcpip/tcpip-0.4.1.patch`, which:
+  - hands every pbuf of a chain to JavaScript, so segments that arrive out of order no longer lose stream data;
+  - copies each tun packet into a pbuf lwIP owns and frees the binding's buffer, which leaked;
+  - sends chained packets, and delivers reassembled UDP datagrams, in one piece;
+  - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling.
+
+  `tests/host/tcpip-stack.test.ts` covers each change, and every case fails with the published build.
+- To rebuild it, extract WASI SDK 34 (`wasi-sdk-34.0-x86_64-windows.tar.gz` from
+  [WebAssembly/wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases)) and run
+  `bun scripts/build-tcpip-wasm.ts --wasi-sdk <folder>`. It clones both source trees, applies the patch and compiles
+  the way tcpip.js's Makefile does, without make; the output is the same byte for byte.
+- `bun install` runs `scripts/install-patched-tcpip.ts`, which copies the build into `node_modules/tcpip` for tests
+  and `bun run`. `scripts/embed-tcpip-wasm.ts` embeds it in the compiled host directly, and explains why tcpip.js
+  needs help finding its WASM there.

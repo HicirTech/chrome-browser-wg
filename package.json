@@ -8,7 +8,8 @@
     "build": "bun run scripts/build.ts",
     "dev": "bun run scripts/build.ts --watch",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test",
+    "postinstall": "bun scripts/install-patched-tcpip.ts"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",
@@ -19,7 +20,7 @@
     "@noble/hashes": "^2.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "tcpip": "^0.4.1",
+    "tcpip": "0.4.1",
     "tldts": "^7.6.4"
   },
   "devDependencies": {

@@ -2,3 +2,6 @@
 # checkout never shows every file as modified.
 * text=auto eol=lf
 *.png binary
+*.wasm binary
+# A patch writes a blank context line as a single space; whitespace checks would flag every one.
+*.patch -whitespace

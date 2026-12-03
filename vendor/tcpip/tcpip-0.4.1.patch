@@ -1,0 +1,125 @@
+diff --git a/packages/tcpip/wasm/include/lwipopts.h b/packages/tcpip/wasm/include/lwipopts.h
+index f756c7f..904cf9c 100644
+--- a/packages/tcpip/wasm/include/lwipopts.h
++++ b/packages/tcpip/wasm/include/lwipopts.h
+@@ -18,9 +18,9 @@
+ 
+ // Memory options
+ #define MEM_LIBC_MALLOC 1                        // Use malloc/free from the C library (vs. custom memory pools)
+-#define PBUF_POOL_SIZE 16                        // Number of packet buffers in the pool
++#define PBUF_POOL_SIZE (TCP_WND / TCP_MSS + 1)   // Number of packet buffers in the pool (lwIP checks that it covers TCP_WND)
+ #define PBUF_POOL_BUFSIZE TYPICAL_PACKET_SIZE    // Size of each pbuf in the pool (in bytes)
+-#define MEMP_NUM_TCP_SEG (2 * TCP_SND_QUEUELEN)  // Number of TCP segments in the pool
++#define MEMP_NUM_TCP_SEG 1024                    // Number of TCP segments in the pool (send and out-of-order queues)
+ #define MEMP_NUM_PBUF (2 * MEMP_NUM_TCP_SEG)     // Number of pbufs in the pool
+ 
+ // Application layer options
+@@ -49,8 +49,10 @@
+ #define LWIP_TCP 1                                    // Enable TCP functionality
+ #define LWIP_TCP_TIMESTAMPS 1                         // Enable TCP timestamps (needed by Linux)
+ #define TCP_MSS 1460                                  // Maximum segment size
+-#define TCP_WND (4 * TCP_MSS)                         // TCP window size
+-#define TCP_SND_BUF (4 * TCP_MSS)                     // TCP send buffer size
++#define LWIP_WND_SCALE 1                              // Enable window scaling, for windows above 64 KiB
++#define TCP_RCV_SCALE 4                               // Receive window scale (windows up to 0xFFFF << 4 bytes)
++#define TCP_WND (512 * 1024)                          // TCP window size
++#define TCP_SND_BUF (32 * TCP_MSS)                    // TCP send buffer size (below 64 KiB: tcp.c reads it as uint16_t)
+ #define TCP_SND_QUEUELEN (2 * TCP_SND_BUF / TCP_MSS)  // TCP send queue length
+ #define MEMP_NUM_TCP_PCB 256                          // Number of simultaneously active TCP PCBs
+ #define MEMP_NUM_TCP_PCB_LISTEN 256                   // Number of simultaneously active listening TCP PCBs
+diff --git a/packages/tcpip/wasm/tcp.c b/packages/tcpip/wasm/tcp.c
+index cd80c1b..b9d7d38 100644
+--- a/packages/tcpip/wasm/tcp.c
++++ b/packages/tcpip/wasm/tcp.c
+@@ -58,7 +58,12 @@ err_t recv_tcp_callback(void *arg, struct tcp_pcb *conn, struct pbuf *p, err_t e
+     return ERR_OK;
+   }
+ 
+-  receive_tcp_chunk(conn, p->payload, p->len);
++  // Queued out-of-order segments that became in order arrive together as a chain; every pbuf of it carries data
++  for (struct pbuf *q = p; q != NULL; q = q->next) {
++    if (q->len > 0) {
++      receive_tcp_chunk(conn, q->payload, q->len);
++    }
++  }
+   pbuf_free(p);
+ 
+   return ERR_OK;
+diff --git a/packages/tcpip/wasm/tun_interface.c b/packages/tcpip/wasm/tun_interface.c
+index 93704e7..59d8429 100644
+--- a/packages/tcpip/wasm/tun_interface.c
++++ b/packages/tcpip/wasm/tun_interface.c
+@@ -8,6 +8,19 @@ extern void register_tun_interface(struct netif *netif);
+ extern void receive_packet(struct netif *netif, const uint8_t *packet, uint16_t length);
+ 
+ err_t tun_interface_output(struct netif *netif, struct pbuf *p, const ip4_addr_t *ipaddr) {
++  // A packet can span a chain of pbufs (e.g. TCP data appended to a queued segment), so it is made contiguous first
++  if (p->next != NULL) {
++    uint8_t *packet = malloc(p->tot_len);
++    if (packet == NULL) {
++      return ERR_MEM;
++    }
++
++    pbuf_copy_partial(p, packet, p->tot_len, 0);
++    receive_packet(netif, packet, p->tot_len);
++    free(packet);
++    return 0;
++  }
++
+   receive_packet(netif, (uint8_t *)p->payload, p->tot_len);
+   return 0;
+ }
+@@ -57,14 +70,17 @@ void remove_tun_interface(struct netif *netif) {
+ 
+ EXPORT("send_tun_interface")
+ void send_tun_interface(struct netif *netif, const uint8_t *packet, uint16_t length) {
+-  // Allocate a pbuf with PBUF_REF, pointing to packet buffer data
+-  struct pbuf *p = pbuf_alloc(PBUF_RAW, length, PBUF_REF);
++  // Copy into a pbuf lwIP owns: it can keep a packet after this call (out-of-order queue, reassembly)
++  struct pbuf *p = pbuf_alloc(PBUF_RAW, length, PBUF_RAM);
+   if (p != NULL) {
+-    p->payload = (void *)packet;
++    pbuf_take(p, packet, length);
+ 
+     // Pass the pbuf to lwIP for processing
+     if (netif->input(p, netif) != ERR_OK) {
+       pbuf_free(p);
+     }
+   }
++
++  // The JavaScript binding allocates the packet buffer for this call and never frees it
++  free((void *)packet);
+ }
+\ No newline at end of file
+diff --git a/packages/tcpip/wasm/udp.c b/packages/tcpip/wasm/udp.c
+index 5ad0033..17886e8 100644
+--- a/packages/tcpip/wasm/udp.c
++++ b/packages/tcpip/wasm/udp.c
+@@ -2,6 +2,7 @@
+ 
+ #include <stdbool.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+ #include "lwip/err.h"
+ #include "lwip/netif.h"
+@@ -59,6 +60,19 @@ void recv_udp_callback(void *arg, struct udp_pcb *socket, struct pbuf *p, const
+     return;
+   }
+ 
++  // A reassembled datagram spans a chain of pbufs; it is handed over in one piece
++  if (p->next != NULL) {
++    uint8_t *datagram = malloc(p->tot_len);
++    if (datagram != NULL) {
++      pbuf_copy_partial(p, datagram, p->tot_len, 0);
++      receive_udp_datagram(socket, (const uint8_t *)&addr->addr, port, datagram, p->tot_len);
++      free(datagram);
++    }
++
++    pbuf_free(p);
++    return;
++  }
++
+   receive_udp_datagram(socket, (const uint8_t *)&addr->addr, port, p->payload, p->len);
+   pbuf_free(p);
+ }
