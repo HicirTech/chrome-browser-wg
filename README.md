@@ -3,7 +3,8 @@
 Routes chosen sites, or the whole browser, through a WireGuard tunnel while everything else keeps using the
 machine's own network. A Chrome/Edge extension decides what goes through the tunnel; a local companion,
 `wg-split-host.exe`, runs the tunnel in user space and offers it to the browser as a local proxy. No WireGuard
-installation, virtual network adapter or administrator rights are needed.
+installation or virtual network adapter is needed. Installing a release asks for administrator rights once, for the
+browser policies that let the extension run without developer mode.
 
 ## How it works
 
@@ -43,6 +44,33 @@ routed tab ─► Chrome PAC script ─► 127.0.0.1:<random port>  HTTP proxy, 
   an IPv4 `Address`, and an IPv4 `DNS` server. Use a client of its own: two devices sharing one key keep taking the
   session from each other.
 
+## Install from a release
+
+1. From the repository's Releases page, download `wg-split-<version>-windows-x64.zip` and extract all of it to a
+   local folder.
+2. Double-click `install.cmd` and accept the UAC prompt. It installs for every user of the PC:
+   - copies the host and the packed extension, `wg-split.crx`, to `C:\Program Files\WG Split`;
+   - registers the host with Chrome and Edge under `HKLM`;
+   - adds the extension's ID to the `ExtensionInstallAllowlist` policy and that folder to `ExtensionInstallSources`,
+     for both browsers, after any entries other programs put there;
+   - lists WG Split in Windows' installed apps;
+   - opens `wg-split.crx` in Edge and Chrome, whichever are installed. A browser that is already running keeps the
+     policies it read at start until it restarts, its policies are reloaded, or 15 minutes pass; so install first
+     asks you to open `edge://policy` or `chrome://policy` in it, click **Reload policies**, and press Enter.
+3. In each browser window that opened, choose **Add extension**. Developer mode stays off. Because of the two
+   policies, the browser says it is managed by your organization. If the browser refuses the extension, reload its
+   policies as above and open `C:\Program Files\WG Split\wg-split.crx` in it again.
+4. Open the extension's settings page and import the `.conf` file.
+
+Windows SmartScreen may warn about `wg-split-host.exe`, which is not code-signed: choose **More info**, then **Run
+anyway**. A per-user registration from `register` (see below) would hide the one for every user, so install removes it.
+A copy loaded unpacked before version 0.1.0 had another extension ID, which the host no longer accepts: remove it.
+
+To uninstall, choose WG Split in Settings → Apps → Installed apps, or double-click `uninstall.cmd` in the release
+folder. It deletes the folder, the registration and its own policy entries; other programs' entries stay. Then remove
+WG Split in `edge://extensions` or `chrome://extensions`: without the policy the browser switches it off. The imported
+config stays in `%LOCALAPPDATA%\wg-split` until you delete that folder.
+
 ## Build
 
 1. `bun install --frozen-lockfile`
@@ -56,7 +84,9 @@ On an SMB share such as `W:`, Bun cannot replace `bun.lock` in place. To change 
 `bun install --lockfile-only` in a copy of `package.json` on a local disk, copy the new `bun.lock` back, then run
 step 1.
 
-## Install on a machine
+## Install a development build
+
+This needs developer mode, but no administrator rights.
 
 1. Copy `dist` to a local folder, for example `%LOCALAPPDATA%\Programs\wg-split`. Do not use a network drive: the
    browser starts the host and loads the extension from this folder, also when you are away from home.
@@ -77,6 +107,8 @@ To undo the registration, run `wg-split-host.exe unregister`.
 
 | Command | What it does |
 |---|---|
+| `install` | Installs for every user from the release folder it runs in, after a UAC prompt (see Install from a release). |
+| `uninstall` | Undoes `install`. |
 | `register` | Lets Chrome and Edge start this executable (current user). |
 | `unregister` | Removes that registration. |
 | `import <file>` | Stores a config, DPAPI-protected, as the settings page does. |
@@ -84,14 +116,16 @@ To undo the registration, run `wg-split-host.exe unregister`.
 | `help` | Shows the usage text. |
 
 Each command prints one JSON object. Exit codes: `0` success, `2` check failed, `3` config missing or invalid,
-`4` server unreachable, `64` usage error.
+`4` server unreachable, `64` usage error. With `--pause`, a command waits for Enter before it exits; `install.cmd`,
+`uninstall.cmd` and the installed-apps entry use it so their window stays open.
 
 ## Data and security
 
 | Item | Where | Notes |
 |---|---|---|
 | Imported config | `%LOCALAPPDATA%\wg-split\profile.dat` | DPAPI, bound to the current Windows user and to an application-specific entropy value. |
-| Host manifest | `%LOCALAPPDATA%\wg-split\wg_split_host.json` | Names the executable and the allowed extension ID. |
+| Host manifest | `%LOCALAPPDATA%\wg-split\wg_split_host.json` | Names the executable and the allowed extension ID. After `install`: `C:\Program Files\WG Split\wg_split_host.json`. |
+| Browser policies | `HKLM\SOFTWARE\Policies\Microsoft\Edge` and `...\Google\Chrome`, lists `ExtensionInstallAllowlist` and `ExtensionInstallSources` | Written by `install`: the extension ID, and `file:///C:/Program%20Files/WG%20Split/*`. Uninstall removes only these entries. |
 | Log | `%LOCALAPPDATA%\wg-split\host.log` | Truncated past 1 MB. Never contains keys or config text. |
 | Proxy | `127.0.0.1`, random port | Answers nothing without the random credentials of the current run, which only the extension knows. Right after the tunnel opens, the extension sends one request for `wg-split.invalid` through it, so the browser caches the credentials before its own requests need them; the proxy answers that request itself. |
 | Routing state | Extension session storage | Cleared when the browser exits. |
