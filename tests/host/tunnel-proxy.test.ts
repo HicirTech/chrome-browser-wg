@@ -168,6 +168,41 @@ describe("the extension's priming request", () => {
   }, TEST_TIMEOUT_MS);
 });
 
+describe("closing a tunnel while the proxy still relays a connection", () => {
+  /** Long enough for the relay to close its tunnel connection after its client socket closed. */
+  const SETTLE_MS = 300;
+
+  test("leaves no unhandled error behind when lwIP sends after the tunnel closed", async () => {
+    const server = await startFakeWireGuardServer();
+    const tunnel = await openTunnel(clientConfig(server), { onPeerEvent: () => undefined, log: () => undefined });
+    const proxy = await startProxyServer(tunnel.connect, AUTHORIZATION, () => undefined);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const socket = await openProxyConnection(proxy);
+      const reply = readUntil(socket, (text) => text.endsWith("ping"));
+      socket.write(`CONNECT ${ECHO_HOST}:${ECHO_PORT} HTTP/1.1\r\nHost: ${ECHO_HOST}:${ECHO_PORT}\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+      socket.write("ping");
+      await reply;
+
+      // The host's order when a profile change closes the tunnel: the proxy drops its clients, and their relays close
+      // the tunnel connections only afterwards, so lwIP sends their FIN or RST after the tunnel has closed.
+      proxy.close();
+      tunnel.close();
+      await Bun.sleep(SETTLE_MS);
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+      server.close();
+    }
+  }, TEST_TIMEOUT_MS);
+});
+
 describe("a tunnel whose AllowedIPs cover only the server's network", () => {
   test("refuses destinations outside AllowedIPs, and the proxy answers 403", async () => {
     const server = await startFakeWireGuardServer();

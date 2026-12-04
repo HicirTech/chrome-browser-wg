@@ -78,11 +78,12 @@ const waitForFirstHandshake = async (completed: Promise<void>, config: WgConfig)
   }
 };
 
-const pumpOutbound = async (reader: ReadableStreamDefaultReader<Uint8Array>, peer: Peer, mss: number): Promise<void> => {
+/** Ends at the first packet after the tunnel closed. */
+const pumpOutbound = async (reader: ReadableStreamDefaultReader<Uint8Array>, peer: Peer, mss: number, isClosed: () => boolean): Promise<void> => {
   for (;;) {
     const { value, done } = await reader.read();
 
-    if (done) {
+    if (done || isClosed()) {
       return;
     }
 
@@ -147,16 +148,19 @@ export const openTunnel = async (config: WgConfig, options: TunnelOptions): Prom
   });
 
   const ticker = setInterval(peer.tick, TICK_INTERVAL_MS);
+  let closed = false;
 
   const close = (): void => {
+    closed = true;
     clearInterval(ticker);
     peer.close();
     socket.close();
-    tunReader.cancel().catch(() => undefined);
+    // The tun's readable stays open: connections the proxy closes afterwards still make lwIP send a FIN or RST, which
+    // tcpip.js enqueues asynchronously, and enqueueing into a cancelled stream throws where nothing can catch it.
     stack.close();
   };
 
-  pumpOutbound(tunReader, peer, mss).catch((cause: unknown) => options.log(`tunnel: outbound pump stopped: ${describeError(cause)}`));
+  pumpOutbound(tunReader, peer, mss, () => closed).catch((cause: unknown) => options.log(`tunnel: outbound pump stopped: ${describeError(cause)}`));
   peer.connect();
 
   try {
