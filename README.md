@@ -93,7 +93,7 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 | Imported config | `%LOCALAPPDATA%\wg-split\profile.dat` | DPAPI, bound to the current Windows user and to an application-specific entropy value. |
 | Host manifest | `%LOCALAPPDATA%\wg-split\wg_split_host.json` | Names the executable and the allowed extension ID. |
 | Log | `%LOCALAPPDATA%\wg-split\host.log` | Truncated past 1 MB. Never contains keys or config text. |
-| Proxy | `127.0.0.1`, random port | Answers nothing without the random credentials of the current run, which only the extension knows. |
+| Proxy | `127.0.0.1`, random port | Answers nothing without the random credentials of the current run, which only the extension knows. Right after the tunnel opens, the extension sends one request for `wg-split.invalid` through it, so the browser caches the credentials before its own requests need them; the proxy answers that request itself. |
 | Routing state | Extension session storage | Cleared when the browser exits. |
 
 ## Limitations

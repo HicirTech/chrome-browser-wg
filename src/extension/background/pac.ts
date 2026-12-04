@@ -1,12 +1,20 @@
 /** Builds the PAC script Chrome runs for every request. Hosts are matched as strings and never resolved, so the
  *  names of routed sites are only ever looked up inside the tunnel. */
 
+import { PROXY_PRIMING_HOST } from "../../shared/host-protocol";
 import type { RoutingMode } from "./routing-state";
 
 export interface PacProxy {
   readonly host: string;
   readonly port: number;
 }
+
+/** Where routed requests go. They fail closed while there is no proxy, and while the browser has not cached the
+ *  proxy's credentials yet; then only the priming request reaches the proxy. */
+export type ProxyRoute =
+  | { readonly state: "closed" }
+  | { readonly state: "priming"; readonly proxy: PacProxy }
+  | { readonly state: "open"; readonly proxy: PacProxy };
 
 /** Nothing listens on the discard port, so while the tunnel starts routed requests fail instead of going direct. */
 export const CLOSED_PROXY = "PROXY 127.0.0.1:9";
@@ -27,15 +35,19 @@ const siteDecision = (sites: readonly string[], route: string): string[] => [
   '  return "DIRECT";',
 ];
 
-/** `proxy` is null while the tunnel is not ready; routed requests then fail closed. */
-export const buildPacScript = (mode: RoutingMode, sites: readonly string[], proxy: PacProxy | null): string => {
-  const route = JSON.stringify(proxy === null ? CLOSED_PROXY : `PROXY ${proxy.host}:${proxy.port}`);
-  const decision = mode === "global" ? [`  return ${route};`] : siteDecision(sites, route);
+const directive = (proxy: PacProxy): string => `PROXY ${proxy.host}:${proxy.port}`;
+
+export const buildPacScript = (mode: RoutingMode, sites: readonly string[], route: ProxyRoute): string => {
+  const routed = JSON.stringify(route.state === "open" ? directive(route.proxy) : CLOSED_PROXY);
+  const decision = mode === "global" ? [`  return ${routed};`] : siteDecision(sites, routed);
+  const priming =
+    route.state === "closed" ? [] : [`  if (host === ${JSON.stringify(PROXY_PRIMING_HOST)}) return ${JSON.stringify(directive(route.proxy))};`];
 
   return [
     "function FindProxyForURL(url, host) {",
     "  host = host.toLowerCase();",
     `  if (${LOOPBACK_TEST}) return "DIRECT";`,
+    ...priming,
     ...decision,
     "}",
   ].join("\n");

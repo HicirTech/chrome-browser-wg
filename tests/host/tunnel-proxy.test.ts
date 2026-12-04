@@ -7,6 +7,7 @@ import { basicAuthorization } from "../../src/host/proxy/request-head";
 import { openTunnel, TunnelError, type Tunnel } from "../../src/host/tunnel/tunnel";
 import type { WgConfig } from "../../src/host/wg-config";
 import { generatePrivateKey } from "../../src/host/wireguard/crypto";
+import { PROXY_PRIMING_HOST, PROXY_PRIMING_STATUS } from "../../src/shared/host-protocol";
 import { ECHO_HOST, ECHO_PORT, HTTP_BODY, startFakeWireGuardServer, type FakeWireGuardServer } from "../fakes/wireguard-server";
 
 const TEST_TIMEOUT_MS = 30 * 1000;
@@ -120,6 +121,38 @@ describe("tunnel and proxy over a local WireGuard server", () => {
     expect((failure as TunnelError).kind).toBe("dns_failed");
     expect((failure as TunnelError).message).toBe("missing.test does not exist");
     expect((await reply).startsWith("HTTP/1.1 502 Bad Gateway")).toBe(true);
+  }, TEST_TIMEOUT_MS);
+});
+
+describe("the extension's priming request", () => {
+  test("is challenged like any request, then answered by the proxy itself without dialing", async () => {
+    const dialed: string[] = [];
+    const proxy = await startProxyServer(
+      (host) => {
+        dialed.push(host);
+        return Promise.reject(new Error("the priming request must not be dialed"));
+      },
+      AUTHORIZATION,
+      () => undefined,
+    );
+
+    const send = async (extraHeaders: string): Promise<string> => {
+      const socket = await openProxyConnection(proxy);
+      const reply = readUntil(socket, () => false);
+      socket.write(`GET http://${PROXY_PRIMING_HOST}/ HTTP/1.1\r\nHost: ${PROXY_PRIMING_HOST}\r\n${extraHeaders}\r\n`);
+      return reply;
+    };
+
+    try {
+      const challenge = await send("");
+      const answer = await send(`Proxy-Authorization: ${AUTHORIZATION}\r\n`);
+
+      expect(challenge.startsWith("HTTP/1.1 407 Proxy Authentication Required")).toBe(true);
+      expect(answer).toBe(`HTTP/1.1 ${PROXY_PRIMING_STATUS} No Content\r\nConnection: close\r\n\r\n`);
+      expect(dialed).toEqual([]);
+    } finally {
+      proxy.close();
+    }
   }, TEST_TIMEOUT_MS);
 });
 

@@ -1,14 +1,22 @@
 /** Owns the routing state, the host connection and Chrome's proxy setting. Every change runs through `serialize`, so a
  *  tab event never interleaves with a switch flip or a reconnect. Routed sites fail closed: while the tunnel is not
- *  ready the PAC script sends them to a closed port rather than letting them go direct. */
+ *  ready, or the browser has not cached the proxy's credentials yet, the PAC script sends them to a closed port rather
+ *  than letting them go direct. */
 
-import type { HostStatus, ProfileSummary, ProxyEndpoint, TunnelStatus } from "../../shared/host-protocol";
+import {
+  PROXY_PRIMING_HOST,
+  PROXY_PRIMING_STATUS,
+  type HostStatus,
+  type ProfileSummary,
+  type ProxyEndpoint,
+  type TunnelStatus,
+} from "../../shared/host-protocol";
 import type { PopupState, UiError } from "../shared/messages";
 import { describeCause } from "../shared/messages";
 import { siteOf } from "../shared/site";
 import { refreshBadges, refreshTabBadge, type BadgeHealth } from "./badge";
 import { HostRequestError, openHostConnection, requestOnce, type HostConnection } from "./host-client";
-import { buildPacScript } from "./pac";
+import { buildPacScript, type ProxyRoute } from "./pac";
 import {
   disableSite,
   enableSite,
@@ -24,6 +32,9 @@ import {
 } from "./routing-state";
 
 const ROUTING_KEY = "routing";
+/** The priming request never leaves the machine; this only bounds a browser too busy to answer it. */
+const PRIMING_TIMEOUT_MS = 10 * 1000;
+const CLOSED_ROUTE: ProxyRoute = { state: "closed" };
 
 export interface ProxyChallenger {
   readonly host: string;
@@ -47,6 +58,21 @@ export interface Controller {
 const toUiError = (cause: unknown): UiError =>
   cause instanceof HostRequestError ? cause.error : { code: "host_failed", detail: describeCause(cause) };
 
+/** Has the browser cache the proxy's credentials before any other request reaches the proxy: this request meets the
+ *  proxy's challenge, onAuthRequired answers it, and from then on the browser sends the credentials up front. Without
+ *  it the first requests after the tunnel opens all meet the challenge, and the ones the browser makes for itself never
+ *  reach onAuthRequired, so the browser asks the user to sign in to the proxy. */
+const primeProxyCredentials = async (): Promise<void> => {
+  const response = await fetch(`http://${PROXY_PRIMING_HOST}/`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(PRIMING_TIMEOUT_MS),
+  });
+
+  if (response.status !== PROXY_PRIMING_STATUS) {
+    throw new Error(`the proxy answered the priming request with HTTP ${response.status}`);
+  }
+};
+
 export const createController = (): Controller => {
   let routing: RoutingState = INITIAL_ROUTING_STATE;
   let host: HostConnection | null = null;
@@ -66,10 +92,10 @@ export const createController = (): Controller => {
 
   const snapshot = (): PopupState => ({ mode: routing.mode, routedSites: routedSites(routing), tunnel, hostError });
 
-  const setPac = (endpoint: ProxyEndpoint | null): Promise<void> =>
+  const setPac = (route: ProxyRoute): Promise<void> =>
     chrome.proxy.settings.set({
       scope: "regular",
-      value: { mode: "pac_script", pacScript: { data: buildPacScript(routing.mode, routedSites(routing), endpoint), mandatory: true } },
+      value: { mode: "pac_script", pacScript: { data: buildPacScript(routing.mode, routedSites(routing), route), mandatory: true } },
     });
 
   const closeHost = (): void => {
@@ -86,7 +112,7 @@ export const createController = (): Controller => {
     hostError = error;
     void serialize(async () => {
       if (needsTunnel(routing)) {
-        await setPac(null);
+        await setPac(CLOSED_ROUTE);
       }
 
       await refreshBadges(routing, health());
@@ -108,10 +134,15 @@ export const createController = (): Controller => {
   const connectTunnel = async (): Promise<void> => {
     try {
       host ??= openHostConnection(onTunnelStatus, onHostClosed);
-      proxy = await host.request({ type: "connect" });
+      const endpoint = await host.request({ type: "connect" });
+      // proxyCredentials answers the priming request's challenge from `proxy`.
+      proxy = endpoint;
+      await setPac({ state: "priming", proxy: endpoint });
+      await primeProxyCredentials();
       hostError = null;
-      await setPac(proxy);
+      await setPac({ state: "open", proxy: endpoint });
     } catch (cause) {
+      proxy = null;
       hostError = toUiError(cause);
     }
   };
@@ -124,7 +155,7 @@ export const createController = (): Controller => {
       closeHost();
       hostError = null;
     } else {
-      await setPac(proxy);
+      await setPac(proxy === null ? CLOSED_ROUTE : { state: "open", proxy });
 
       if (proxy === null) {
         await connectTunnel();

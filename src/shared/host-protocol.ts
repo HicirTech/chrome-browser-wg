@@ -44,6 +44,12 @@ export interface TunnelStatus {
   readonly error: HostError | null;
 }
 
+/** A host no DNS knows. Right after the tunnel opens the extension sends one request for it through the proxy: the
+ *  browser meets the proxy's challenge, gets the credentials from the extension and caches them, and from then on
+ *  sends them with every request. The proxy answers this request itself, with PROXY_PRIMING_STATUS. */
+export const PROXY_PRIMING_HOST = "wg-split.invalid";
+export const PROXY_PRIMING_STATUS = 204;
+
 export interface ProxyEndpoint {
   readonly host: string;
   readonly port: number;

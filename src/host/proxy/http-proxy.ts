@@ -6,6 +6,7 @@ import { once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import type { TcpConnection } from "tcpip";
 
+import { PROXY_PRIMING_HOST, PROXY_PRIMING_STATUS } from "../../shared/host-protocol";
 import { describeError } from "../timeout";
 import { TunnelError, type TunnelErrorKind } from "../tunnel/tunnel";
 import { forwardedHead, isAuthorized, parseRequestHead, targetOf, type ParsedHead } from "./request-head";
@@ -19,6 +20,7 @@ export interface ProxyServer {
 }
 
 const STATUS_TEXT = {
+  204: "No Content",
   400: "Bad Request",
   403: "Forbidden",
   407: "Proxy Authentication Required",
@@ -38,7 +40,9 @@ const STATUS_FOR_TUNNEL_ERROR: Readonly<Record<TunnelErrorKind, ProxyStatus>> = 
 };
 
 const reply = (client: Socket, status: ProxyStatus, extraHeaders: readonly string[] = []): void => {
-  const lines = [`HTTP/1.1 ${status} ${STATUS_TEXT[status]}`, ...extraHeaders, "Content-Length: 0", "Connection: close"];
+  // A 204 carries no Content-Length (RFC 9110, section 8.6).
+  const length = status === 204 ? [] : ["Content-Length: 0"];
+  const lines = [`HTTP/1.1 ${status} ${STATUS_TEXT[status]}`, ...extraHeaders, ...length, "Connection: close"];
   client.end(`${lines.join("\r\n")}\r\n\r\n`);
 };
 
@@ -104,6 +108,11 @@ const serve = async (
 
   if (target === null) {
     return reply(client, 400);
+  }
+
+  // The extension's priming request has done its job once the browser sent the credentials.
+  if (target.host === PROXY_PRIMING_HOST) {
+    return reply(client, PROXY_PRIMING_STATUS);
   }
 
   let upstream: TcpConnection;
