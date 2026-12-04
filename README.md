@@ -62,6 +62,11 @@ step 1.
    browser starts the host and loads the extension from this folder, also when you are away from home.
 2. In that folder run `host\wg-split-host.exe register`. It writes the host manifest under
    `%LOCALAPPDATA%\wg-split` and one registry value per browser under `HKCU`; no elevation is needed.
+   Run it from a terminal you opened yourself. Started inside a packaged (MSIX) app, such as a terminal or a coding
+   agent in the Claude desktop app, it reports success, but Windows keeps the registry values and the new
+   `%LOCALAPPDATA%\wg-split` folder in that app's private store. Only programs started from that app then find the
+   host; the browser answers "Specified native messaging host not found." Running `register` again from an
+   ordinary terminal fixes it.
 3. Open `chrome://extensions` or `edge://extensions`, turn on developer mode, choose **Load unpacked**, and pick the
    `extension` folder. The extension ID is fixed at `ckagfcoapmogddbnmlkjjjanmfmmnhcb`, the only ID the host accepts.
 4. Open the extension's settings page and import the `.conf` file.
