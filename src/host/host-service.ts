@@ -15,12 +15,12 @@ import type {
   TunnelStatus,
   TunnelStatusEvent,
 } from "../shared/host-protocol";
+import { describeError } from "../shared/timeout";
 import type { Log } from "./data-directory";
 import { summarizeProfile } from "./profile-summary";
 import type { Dial, ProxyServer } from "./proxy/http-proxy";
 import { basicAuthorization } from "./proxy/request-head";
 import type { ProfileStore } from "./storage/profile-store";
-import { describeError } from "./timeout";
 import { TunnelError, type Tunnel, type TunnelOptions } from "./tunnel/tunnel";
 import { parseWgConfig, type WgConfig } from "./wg-config";
 import type { PeerEvent } from "./wireguard/peer";

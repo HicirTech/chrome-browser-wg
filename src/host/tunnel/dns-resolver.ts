@@ -3,9 +3,9 @@
 
 import type { UdpSocket, UdpTransport } from "tcpip";
 
+import { describeError, TimeoutError, withTimeout } from "../../shared/timeout";
 import { encodeAddressQuery, readAddressAnswer, type AddressAnswer } from "../net/dns-message";
 import { formatIpAddress } from "../net/ip-address";
-import { describeError, TimeoutError, withTimeout } from "../timeout";
 
 export const DNS_TIMEOUT_MS = 5 * 1000;
 /** Answers are kept for their TTL, but no longer than this. */

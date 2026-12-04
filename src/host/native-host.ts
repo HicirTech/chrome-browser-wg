@@ -2,13 +2,13 @@
  *  stdout, until the browser closes the pipe. */
 
 import { isHostRequest } from "../shared/host-protocol";
+import { describeError } from "../shared/timeout";
 import { createFileLog, dataDirectory } from "./data-directory";
 import { createHostService } from "./host-service";
 import { createMessageDecoder, encodeMessage } from "./native-messaging";
 import { startProxyServer } from "./proxy/http-proxy";
 import { dpapiProtector } from "./storage/dpapi";
 import { createProfileStore } from "./storage/profile-store";
-import { describeError } from "./timeout";
 import { openTunnel } from "./tunnel/tunnel";
 
 /** The extension broke the framing or the JSON; the stream cannot be resynchronised. */

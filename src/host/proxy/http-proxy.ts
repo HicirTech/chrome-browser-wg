@@ -7,7 +7,7 @@ import { createServer, type Socket } from "node:net";
 import type { TcpConnection } from "tcpip";
 
 import { PROXY_PRIMING_HOST, PROXY_PRIMING_STATUS } from "../../shared/host-protocol";
-import { describeError } from "../timeout";
+import { describeError } from "../../shared/timeout";
 import { TunnelError, type TunnelErrorKind } from "../tunnel/tunnel";
 import { forwardedHead, isAuthorized, parseRequestHead, targetOf, type ParsedHead } from "./request-head";
 

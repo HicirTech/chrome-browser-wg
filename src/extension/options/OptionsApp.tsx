@@ -25,6 +25,19 @@ const Section = (props: { readonly title: string; readonly children: React.React
   </Paper>
 );
 
+/** Registration help only when the browser cannot start the host; a host that runs but failed is explained above. */
+const hostLine = (status: HostStatus | null, error: UiError | null): string => {
+  if (status !== null) {
+    return TEXT.hostReady(status.version);
+  }
+
+  if (error === null) {
+    return TEXT.hostChecking;
+  }
+
+  return error.code === "host_missing" || error.code === "host_forbidden" ? TEXT.hostSetup : TEXT.hostUnavailable;
+};
+
 export const OptionsApp = (): React.ReactElement => {
   const [status, setStatus] = useState<HostStatus | null>(null);
   const [error, setError] = useState<UiError | null>(null);
@@ -90,12 +103,12 @@ export const OptionsApp = (): React.ReactElement => {
         {notice !== null && <Alert severity="success">{notice}</Alert>}
 
         <Section title={TEXT.hostSection}>
-          <Typography variant="body2">{status === null ? TEXT.hostSetup : TEXT.hostReady(status.version)}</Typography>
+          <Typography variant="body2">{hostLine(status, error)}</Typography>
         </Section>
 
         <Section title={TEXT.profileSection}>
           {status?.profile == null ? (
-            <Typography variant="body2" color="text.secondary">{TEXT.noProfile}</Typography>
+            <Typography variant="body2" color="text.secondary">{status === null ? TEXT.profileUnknown : TEXT.noProfile}</Typography>
           ) : (
             <>
               <ProfileDetails profile={status.profile} />

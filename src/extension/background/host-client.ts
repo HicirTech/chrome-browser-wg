@@ -1,5 +1,6 @@
 /** The extension's half of the native messaging contract: a long-lived port while a tunnel is needed, a one-shot
- *  exchange otherwise. Responses are matched to their requests by id. */
+ *  exchange otherwise. Responses are matched to their requests by id. A host that does not answer in time is given up
+ *  on, so a hung host cannot hold up the popup and the options page. */
 
 import {
   HOST_NAME,
@@ -9,7 +10,18 @@ import {
   type HostResults,
   type TunnelStatus,
 } from "../../shared/host-protocol";
+import { TimeoutError, withTimeout } from "../../shared/timeout";
 import { describeCause, type UiError } from "../shared/messages";
+
+/** The host handles requests concurrently and answers at once, except `connect`, which resolves the endpoint and
+ *  waits up to 20 s for the WireGuard handshake. A host that takes longer than this has stopped responding. */
+export const ANSWER_WITHIN_MS: Readonly<Record<HostRequestType, number>> = {
+  status: 10 * 1000,
+  importProfile: 10 * 1000,
+  deleteProfile: 10 * 1000,
+  connect: 45 * 1000,
+  disconnect: 10 * 1000,
+};
 
 export class HostRequestError extends Error {
   constructor(readonly error: UiError) {
@@ -27,6 +39,11 @@ export const errorFromChrome = (message: string | undefined): UiError => {
 
   return detail.includes("forbidden") ? { code: "host_forbidden", detail } : { code: "host_failed", detail };
 };
+
+const answerInTime = <T>(answer: Promise<T>, type: HostRequestType): Promise<T> =>
+  withTimeout(answer, ANSWER_WITHIN_MS[type], `the host's answer to ${type}`).catch((cause: unknown) => {
+    throw cause instanceof TimeoutError ? new HostRequestError({ code: "host_unresponsive", detail: cause.message }) : cause;
+  });
 
 export interface HostConnection {
   readonly request: <T extends HostRequestType>(body: HostRequestBody<T>) => Promise<HostResults[T]>;
@@ -47,6 +64,13 @@ export const openHostConnection = (
   const port = chrome.runtime.connectNative(HOST_NAME);
   const pending = new Map<number, PendingRequest>();
   let nextId = 1;
+  let closed = false;
+
+  const failPending = (error: UiError): void => {
+    closed = true;
+    pending.forEach((request) => request.reject(new HostRequestError(error)));
+    pending.clear();
+  };
 
   port.onMessage.addListener((message: unknown) => {
     if (!isHostMessage(message)) {
@@ -70,28 +94,44 @@ export const openHostConnection = (
 
   port.onDisconnect.addListener(() => {
     const error = errorFromChrome(chrome.runtime.lastError?.message);
-    pending.forEach((request) => request.reject(new HostRequestError(error)));
-    pending.clear();
+    failPending(error);
     onClosed(error);
   });
 
-  const request = <T extends HostRequestType>(body: HostRequestBody<T>): Promise<HostResults[T]> =>
-    new Promise((resolve, reject) => {
+  const request = <T extends HostRequestType>(body: HostRequestBody<T>): Promise<HostResults[T]> => {
+    const answer = new Promise<HostResults[T]>((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve: (result) => resolve(result as HostResults[T]), reject });
       port.postMessage({ ...body, id });
     });
 
-  return { request, close: () => port.disconnect() };
+    return answerInTime(answer, body.type).catch((cause: unknown) => {
+      // A host that misses a deadline has hung: let go of it, so the next request starts a new one.
+      if (!closed && cause instanceof HostRequestError && cause.error.code === "host_unresponsive") {
+        port.disconnect();
+        failPending(cause.error);
+        onClosed(cause.error);
+      }
+
+      throw cause;
+    });
+  };
+
+  const close = (): void => {
+    port.disconnect();
+    failPending({ code: "host_failed", detail: "the connection to the host was closed" });
+  };
+
+  return { request, close };
 };
 
 export const requestOnce = async <T extends HostRequestType>(body: HostRequestBody<T>): Promise<HostResults[T]> => {
   let response: unknown;
 
   try {
-    response = await chrome.runtime.sendNativeMessage(HOST_NAME, { ...body, id: 1 });
+    response = await answerInTime(chrome.runtime.sendNativeMessage(HOST_NAME, { ...body, id: 1 }), body.type);
   } catch (cause) {
-    throw new HostRequestError(errorFromChrome(describeCause(cause)));
+    throw cause instanceof HostRequestError ? cause : new HostRequestError(errorFromChrome(describeCause(cause)));
   }
 
   if (!isHostMessage(response) || !("id" in response)) {

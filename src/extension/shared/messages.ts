@@ -3,7 +3,7 @@
 import type { HostErrorCode, HostStatus, ProfileSummary, TunnelStatus } from "../../shared/host-protocol";
 import type { RoutingMode } from "../background/routing-state";
 
-export type UiErrorCode = HostErrorCode | "host_missing" | "host_forbidden" | "host_failed";
+export type UiErrorCode = HostErrorCode | "host_missing" | "host_forbidden" | "host_failed" | "host_unresponsive";
 
 export interface UiError {
   readonly code: UiErrorCode;

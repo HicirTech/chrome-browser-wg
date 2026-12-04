@@ -5,8 +5,8 @@
 import { lookup } from "node:dns/promises";
 import { createStack, type TcpConnection } from "tcpip";
 
+import { describeError, TimeoutError, withTimeout } from "../../shared/timeout";
 import { cidrContains, isIpv4, parseIpAddress } from "../net/ip-address";
-import { describeError, TimeoutError, withTimeout } from "../timeout";
 import type { WgConfig } from "../wg-config";
 import { deriveHandshakeKeys } from "../wireguard/handshake";
 import { createPeer, TICK_INTERVAL_MS, type Peer, type PeerEvent, type PeerStats } from "../wireguard/peer";

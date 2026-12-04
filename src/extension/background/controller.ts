@@ -1,7 +1,8 @@
 /** Owns the routing state, the host connection and Chrome's proxy setting. Every change runs through `serialize`, so a
- *  tab event never interleaves with a switch flip or a reconnect. Routed sites fail closed: while the tunnel is not
- *  ready, or the browser has not cached the proxy's credentials yet, the PAC script sends them to a closed port rather
- *  than letting them go direct. */
+ *  tab event never interleaves with a switch flip or a reconnect; the popup's state and the host's status are only
+ *  read, so they do not wait behind a change, such as a connect waiting for its handshake. Routed sites fail closed:
+ *  while the tunnel is not ready, or the browser has not cached the proxy's credentials yet, the PAC script sends them
+ *  to a closed port rather than letting them go direct. */
 
 import {
   PROXY_PRIMING_HOST,
@@ -167,9 +168,11 @@ export const createController = (): Controller => {
 
   /** A worker restarted mid-session finds its routing in session storage and reconnects; at browser start it finds
    *  none and clears the proxy setting a previous session left behind. */
-  const initialized = serialize(async () => {
-    const stored = await chrome.storage.session.get(ROUTING_KEY);
+  const loaded = chrome.storage.session.get(ROUTING_KEY).then((stored) => {
     routing = parseRoutingState(stored[ROUTING_KEY]);
+  });
+  const initialized = serialize(async () => {
+    await loaded;
     await applyRouting();
   });
 
@@ -196,14 +199,15 @@ export const createController = (): Controller => {
       return snapshot();
     });
 
-  const forwardToHost = <T>(request: (connection: HostConnection | null) => Promise<T>): Promise<T> =>
-    run(async () => {
-      try {
-        return await request(host);
-      } catch (cause) {
-        throw new HostRequestError(toUiError(cause));
-      }
-    });
+  const askHost = async <T>(request: (connection: HostConnection | null) => Promise<T>): Promise<T> => {
+    try {
+      return await request(host);
+    } catch (cause) {
+      throw new HostRequestError(toUiError(cause));
+    }
+  };
+
+  const forwardToHost = <T>(request: (connection: HostConnection | null) => Promise<T>): Promise<T> => run(() => askHost(request));
 
   const tabNavigated = (tabId: number, url: string | undefined): Promise<void> =>
     run(async () => {
@@ -234,11 +238,11 @@ export const createController = (): Controller => {
       : null;
 
   return {
-    popupState: () => run(async () => snapshot()),
+    popupState: () => loaded.then(snapshot),
     setSite: setSiteRouting,
     setMode: (mode) => updateRouting(setMode(routing, mode)),
     reconnect: () => updateRouting(routing),
-    hostStatus: () => forwardToHost((connection) => connection?.request({ type: "status" }) ?? requestOnce({ type: "status" })),
+    hostStatus: () => askHost((connection) => connection?.request({ type: "status" }) ?? requestOnce({ type: "status" })),
     importProfile: (config) =>
       forwardToHost((connection) => connection?.request({ type: "importProfile", config }) ?? requestOnce({ type: "importProfile", config })),
     deleteProfile: () =>

@@ -3,12 +3,12 @@
 import { basename } from "node:path";
 
 import { EXTENSION_ID } from "../shared/extension-id";
+import { describeError, withTimeout } from "../shared/timeout";
 import { dataDirectory } from "./data-directory";
 import { summarizeProfile } from "./profile-summary";
 import { manifestPath, register, unregister } from "./registration";
 import { dpapiProtector } from "./storage/dpapi";
 import { createProfileStore } from "./storage/profile-store";
-import { describeError, withTimeout } from "./timeout";
 import { openTunnel, type Tunnel } from "./tunnel/tunnel";
 import { parseWgConfig } from "./wg-config";
 
