@@ -1,6 +1,6 @@
 /** A userspace WireGuard tunnel: tcpip.js (lwIP compiled to WASM) runs TCP/IP over a tun interface, and the WireGuard
- *  peer carries the tun's packets over a Bun UDP socket. Routed connections, and the DNS lookups for them, both go
- *  through it. */
+ *  peer carries the tun's packets over a UDP socket (endpoint-socket.ts). Routed connections, and the DNS lookups for
+ *  them, both go through it. */
 
 import { lookup } from "node:dns/promises";
 import { createStack, type TcpConnection } from "tcpip";
@@ -11,6 +11,7 @@ import type { WgConfig } from "../wg-config";
 import { deriveHandshakeKeys } from "../wireguard/handshake";
 import { createPeer, TICK_INTERVAL_MS, type Peer, type PeerEvent, type PeerStats } from "../wireguard/peer";
 import { createResolver, DnsLookupError } from "./dns-resolver";
+import { openEndpointSocket } from "./endpoint-socket";
 import { clampMssInPlace, mssForMtu } from "./mss-clamp";
 
 /** Four initiations: long enough for a slow path, short enough to report a dead server promptly. */
@@ -128,18 +129,15 @@ export const openTunnel = async (config: WgConfig, options: TunnelOptions): Prom
     randomIndex: () => crypto.getRandomValues(new Uint32Array(1))[0] ?? 0,
   });
 
-  const socket = await Bun.udpSocket({
-    hostname: endpoint.family === 6 ? "::" : "0.0.0.0",
-    binaryType: "uint8array",
-    socket: {
-      data: (_socket, datagram) => {
-        try {
-          peer.receive(datagram);
-        } catch (cause) {
-          options.log(`tunnel: dropped a handshake response: ${describeError(cause)}`);
-        }
-      },
+  const socket = await openEndpointSocket(endpoint.family, {
+    onDatagram: (datagram) => {
+      try {
+        peer.receive(datagram);
+      } catch (cause) {
+        options.log(`tunnel: dropped a handshake response: ${describeError(cause)}`);
+      }
     },
+    onError: (cause) => options.log(`tunnel: udp socket error: ${describeError(cause)}`),
   });
 
   const ticker = setInterval(peer.tick, TICK_INTERVAL_MS);

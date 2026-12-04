@@ -17,7 +17,7 @@ routed tab ─► Chrome PAC script ─► 127.0.0.1:<random port>  HTTP proxy, 
 - **Extension** (`src/extension`, Manifest V3, React + MUI). Holds the routing state, writes Chrome's proxy
   setting as a PAC script, answers the proxy's credential challenge, and shows a toolbar badge.
 - **Host** (`src/host`, Bun, compiled to one executable). Chrome or Edge starts it through native messaging. It
-  implements the WireGuard client side (Noise_IKpsk2 handshake, transport, timers) in TypeScript over a Bun UDP
+  implements the WireGuard client side (Noise_IKpsk2 handshake, transport, timers) in TypeScript over a UDP
   socket, runs TCP/IP with tcpip.js, resolves names with the config's DNS servers inside the tunnel, and keeps the
   imported config encrypted with Windows DPAPI.
 - **Contract** between the two: `src/shared/host-protocol.ts`.
