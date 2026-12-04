@@ -8,6 +8,24 @@ const DATAGRAM_BYTES = 1452;
 const BURST = 2000;
 const DELIVERY_TIMEOUT_MS = 2000;
 
+test("hands a datagram over as a plain Uint8Array, which Poly1305 copies quickly", async () => {
+  const datagram = Uint8Array.from({ length: DATAGRAM_BYTES }, (_, index) => index % 251);
+  const { promise: delivered, resolve } = Promise.withResolvers<Uint8Array>();
+  const socket = await openEndpointSocket(4, { onDatagram: resolve, onError: () => undefined });
+  const sender = await Bun.udpSocket({ hostname: "127.0.0.1" });
+
+  try {
+    sender.send(datagram, socket.port, "127.0.0.1");
+    const received = await delivered;
+
+    expect(Object.getPrototypeOf(received)).toBe(Uint8Array.prototype);
+    expect(received).toEqual(datagram);
+  } finally {
+    sender.close();
+    socket.close();
+  }
+});
+
 test("keeps a burst that arrives while the JavaScript thread is busy", async () => {
   let received = 0;
   const socket = await openEndpointSocket(4, {

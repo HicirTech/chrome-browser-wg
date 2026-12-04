@@ -16,6 +16,7 @@ export interface EndpointSocket {
 }
 
 export interface EndpointSocketHandlers {
+  /** Gets a plain Uint8Array, never a Buffer. */
   readonly onDatagram: (datagram: Uint8Array) => void;
   /** A send or receive failed; the socket stays open. */
   readonly onError: (cause: Error) => void;
@@ -33,7 +34,9 @@ export const openEndpointSocket = async (family: 4 | 6, handlers: EndpointSocket
     });
   });
 
-  socket.on("message", handlers.onDatagram);
+  // A view of the Buffer's bytes, not a copy: noble's Poly1305 copies every packet with Uint8Array.from, which
+  // JavaScriptCore runs element by element for a Buffer, about 70 times slower than for a plain Uint8Array.
+  socket.on("message", (message: Buffer) => handlers.onDatagram(new Uint8Array(message.buffer, message.byteOffset, message.byteLength)));
   socket.on("error", handlers.onError);
 
   return {

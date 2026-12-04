@@ -46,8 +46,18 @@ const reply = (client: Socket, status: ProxyStatus, extraHeaders: readonly strin
   client.end(`${lines.join("\r\n")}\r\n\r\n`);
 };
 
-const waitForDrainOrClose = (client: Socket): Promise<unknown> =>
-  Promise.race([once(client, "drain"), once(client, "close")]);
+/** Leaves no listener behind: a download waits for 'drain' thousands of times on one socket. */
+const waitForDrainOrClose = (client: Socket): Promise<void> =>
+  new Promise((resolve) => {
+    const settle = (): void => {
+      client.off("drain", settle);
+      client.off("close", settle);
+      resolve();
+    };
+
+    client.on("drain", settle);
+    client.on("close", settle);
+  });
 
 /** Copies bytes both ways until both sides are done; a FIN from one side is passed on as a FIN to the other. */
 const relay = async (client: Socket, upstream: TcpConnection, initial: readonly Uint8Array[]): Promise<void> => {
@@ -73,6 +83,13 @@ const relay = async (client: Socket, upstream: TcpConnection, initial: readonly 
     client.resume();
 
     for (let result = await reader.read(); !result.done; result = await reader.read()) {
+      // What arrives within one turn of the event loop leaves in one write: a write per 1448-byte segment took more
+      // CPU than anything else in a download.
+      if (client.writableCorked === 0) {
+        client.cork();
+        setImmediate(() => client.uncork());
+      }
+
       if (!client.write(result.value)) {
         await waitForDrainOrClose(client);
       }

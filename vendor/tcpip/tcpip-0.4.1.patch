@@ -1,5 +1,5 @@
 diff --git a/packages/tcpip/wasm/include/lwipopts.h b/packages/tcpip/wasm/include/lwipopts.h
-index f756c7f..904cf9c 100644
+index f756c7f..3fb9c6e 100644
 --- a/packages/tcpip/wasm/include/lwipopts.h
 +++ b/packages/tcpip/wasm/include/lwipopts.h
 @@ -18,9 +18,9 @@
@@ -10,23 +10,27 @@ index f756c7f..904cf9c 100644
 +#define PBUF_POOL_SIZE (TCP_WND / TCP_MSS + 1)   // Number of packet buffers in the pool (lwIP checks that it covers TCP_WND)
  #define PBUF_POOL_BUFSIZE TYPICAL_PACKET_SIZE    // Size of each pbuf in the pool (in bytes)
 -#define MEMP_NUM_TCP_SEG (2 * TCP_SND_QUEUELEN)  // Number of TCP segments in the pool
-+#define MEMP_NUM_TCP_SEG 1024                    // Number of TCP segments in the pool (send and out-of-order queues)
++#define MEMP_NUM_TCP_SEG 4096                    // Number of TCP segments in the pool (send and out-of-order queues)
  #define MEMP_NUM_PBUF (2 * MEMP_NUM_TCP_SEG)     // Number of pbufs in the pool
  
  // Application layer options
-@@ -49,8 +49,10 @@
+@@ -48,10 +48,14 @@
+ // TCP options
  #define LWIP_TCP 1                                    // Enable TCP functionality
  #define LWIP_TCP_TIMESTAMPS 1                         // Enable TCP timestamps (needed by Linux)
++#define LWIP_TCP_SACK_OUT 1                           // Acknowledge out-of-order data selectively, so a sender resends only what was lost
  #define TCP_MSS 1460                                  // Maximum segment size
 -#define TCP_WND (4 * TCP_MSS)                         // TCP window size
 -#define TCP_SND_BUF (4 * TCP_MSS)                     // TCP send buffer size
 +#define LWIP_WND_SCALE 1                              // Enable window scaling, for windows above 64 KiB
 +#define TCP_RCV_SCALE 4                               // Receive window scale (windows up to 0xFFFF << 4 bytes)
 +#define TCP_WND (512 * 1024)                          // TCP window size
-+#define TCP_SND_BUF (32 * TCP_MSS)                    // TCP send buffer size (below 64 KiB: tcp.c reads it as uint16_t)
++#define TCP_SND_BUF (128 * 1024)                      // TCP send buffer size (512 KiB sent bursts that lost more, and Reno recovers slowly)
  #define TCP_SND_QUEUELEN (2 * TCP_SND_BUF / TCP_MSS)  // TCP send queue length
++#define TCP_SNDLOWAT (16 * TCP_MSS)                   // Read only by the netconn API; lwIP wants it below 64 KiB
  #define MEMP_NUM_TCP_PCB 256                          // Number of simultaneously active TCP PCBs
  #define MEMP_NUM_TCP_PCB_LISTEN 256                   // Number of simultaneously active listening TCP PCBs
+ 
 diff --git a/packages/tcpip/wasm/tcp.c b/packages/tcpip/wasm/tcp.c
 index cd80c1b..615dbe8 100644
 --- a/packages/tcpip/wasm/tcp.c

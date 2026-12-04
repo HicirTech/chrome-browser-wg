@@ -99,6 +99,10 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 ## Limitations
 
 - The tunnel stack is IPv4 only. Sites with no IPv4 address cannot be routed.
+- WireGuard's encryption and the TCP/IP stack run in the host's one JavaScript thread, so one CPU core bounds the
+  tunnel: on a Ryzen 7 9800X3D a download reaches about 250 Mbit/s.
+- One upload connection reaches about 130 Mbit/s at a 10 ms round trip. lwIP keeps at most 128 KiB unacknowledged:
+  with 512 KiB it sent bursts that lost packets, and its Reno recovery, which ignores SACKs, then stalled for seconds.
 - A name the tunnel's DNS server answers with `0.0.0.0` or a loopback address, as ad-blocking DNS servers do for the
   names they block, fails at once with a 403 instead of waiting out the 15-second connect timeout.
 - WebRTC does not use the proxy, so a page can still learn the real address that way.
@@ -106,7 +110,7 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 - `wg-split-host.exe` is large (about 86 MB) because the Bun runtime is compiled in.
 - Names are resolved over UDP only. A truncated DNS reply, rare for IPv4 addresses, fails the lookup.
 - Tested against one real server so far, a wg-easy server: the handshake, DNS inside the tunnel, plain HTTP, and HTTPS
-  through the proxy, including a 5 MB download and 3 MB uploads.
+  through the proxy, including 50 MB downloads and uploads.
 
 ## Development
 
@@ -121,7 +125,10 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   - hands every pbuf of a chain to JavaScript, so segments that arrive out of order no longer lose stream data;
   - copies each tun packet into a pbuf lwIP owns and frees the binding's buffer, which leaked;
   - sends chained packets, and delivers reassembled UDP datagrams, in one piece;
-  - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling;
+  - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling, the send buffer to 128 KiB, and
+    the TCP segments all connections share from 16 to 4,096;
+  - acknowledges data that arrives out of order selectively (SACK). Without it a sender learns of one lost segment per
+    round trip, and with the few percent a WireGuard path can lose at full speed, downloads slowed to a fraction;
   - reports a connection lwIP resets or aborts to JavaScript (`failed_tcp_connection`); before, nothing did;
   - stops reporting on a connection once JavaScript has closed it, or once lwIP finishes a close our side began, since
     lwIP then frees the pcb on its own and reuses it for a newer connection;

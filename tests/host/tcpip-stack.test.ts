@@ -24,7 +24,13 @@ const UDP_PORT = 5000;
 const TEST_TIMEOUT_MS = 15 * 1000;
 /** TCP_WND of the patched build (vendor/tcpip/tcpip-0.4.1.patch). */
 const RECEIVE_WINDOW_BYTES = 512 * 1024;
+/** More than the 46,720-byte send buffer (TCP_SND_BUF) the patch set before, within the 128 KiB it sets now. */
+const UNACKNOWLEDGED_BYTES = 96 * 1024;
+/** lwIP queues a write at once while its send buffer has room; one still pending after this waits for acknowledgements. */
+const QUEUE_WAIT_MS = 2000;
 const TCP_OPTION_WINDOW_SCALE = 3;
+const TCP_OPTION_SACK_PERMITTED = 4;
+const TCP_OPTION_SACK = 5;
 /** Larger than the 1500-byte packets the test splits at, so the datagram has to be fragmented. */
 const FRAGMENTED_DATAGRAM_BYTES = 3000;
 const FIRST_FRAGMENT_PAYLOAD_BYTES = 1480;
@@ -41,9 +47,10 @@ const CLOSED_PORT = 10;
 const FAST_FAILURE_MS = 2000;
 /** More than a connection's readable buffers (one 1448-byte segment): the rest stays unread, so closing resets. */
 const UNREAD_BYTES = 64 * 1024;
-/** Each queues a full send buffer, 33 segments, that the peer never acknowledges; together they need more than the
- *  1,024 segments (MEMP_NUM_TCP_SEG) a stack's connections share, so the last ones find none left. */
-const SEGMENT_HOGGING_CONNECTIONS = 40;
+/** Each queues a full send buffer, 91 segments, that the peer never acknowledges; together they need more than the
+ *  4,096 segments (MEMP_NUM_TCP_SEG) a stack's connections share, so the last ones find none left. */
+const HOGGED_BYTES = 128 * 1024;
+const SEGMENT_HOGGING_CONNECTIONS = 50;
 /** The last connections above, which find no segment for their first write. */
 const STARVED_CONNECTIONS = 4;
 /** Closing these with data still unread resets them, which frees their segments at once. */
@@ -93,27 +100,34 @@ const acceptOne = async (stack: NetworkStack): Promise<() => Promise<TcpConnecti
   };
 };
 
+/** Holds back the second data segment until the third has passed. */
+const swappingSecondAndThird = (): { readonly hook: PacketHook; readonly dataSegments: () => number } => {
+  let dataSegments = 0;
+  let held: Uint8Array | null = null;
+  const hook: PacketHook = (packet) => {
+    if (tcpPayloadLength(packet) === 0) {
+      return [packet];
+    }
+
+    dataSegments += 1;
+
+    if (dataSegments === 2) {
+      held = packet;
+      return [];
+    }
+
+    const late = held;
+    held = null;
+    return late === null ? [packet] : [packet, late];
+  };
+
+  return { hook, dataSegments: () => dataSegments };
+};
+
 describe("tcpip.js with the patched tcpip.wasm", () => {
   test("delivers every byte when two segments arrive out of order", async () => {
-    let dataSegments = 0;
-    let held: Uint8Array | null = null;
-    const swapSecondAndThird: PacketHook = (packet) => {
-      if (tcpPayloadLength(packet) === 0) {
-        return [packet];
-      }
-
-      dataSegments += 1;
-
-      if (dataSegments === 2) {
-        held = packet;
-        return [];
-      }
-
-      const late = held;
-      held = null;
-      return late === null ? [packet] : [packet, late];
-    };
-    const { client, server } = await linkStacks({ toClient: swapSecondAndThird });
+    const swap = swappingSecondAndThird();
+    const { client, server } = await linkStacks({ toClient: swap.hook });
     const sent = pattern(64 * 1024);
     const accept = await acceptOne(server);
 
@@ -126,8 +140,35 @@ describe("tcpip.js with the patched tcpip.wasm", () => {
     const received = await readAll(connection);
     await served;
 
-    expect(dataSegments).toBeGreaterThan(3);
+    expect(swap.dataSegments()).toBeGreaterThan(3);
     expect(firstDifference(received, sent)).toBe(-1);
+  }, TEST_TIMEOUT_MS);
+
+  test("acknowledges a segment that arrives out of order selectively (SACK)", async () => {
+    const swap = swappingSecondAndThird();
+    const syns: Uint8Array[] = [];
+    const acknowledgements: Uint8Array[] = [];
+    const { client, server } = await linkStacks({
+      toServer: (packet) => {
+        (isTcpSyn(packet) ? syns : acknowledgements).push(packet);
+        return [packet];
+      },
+      toClient: swap.hook,
+    });
+    const accept = await acceptOne(server);
+    const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+    const served = accept().then(async (serverSide) => {
+      const writer = serverSide.writable.getWriter();
+      await writer.write(pattern(64 * 1024));
+      await writer.close();
+    });
+    await readAll(connection);
+    await served;
+
+    // Without SACK the sender learns of one lost segment per round trip; with a few percent lost, as on a WireGuard
+    // path at full speed, a download then crawled at a fraction of the line's speed.
+    expect(tcpOptionKinds(syns[0] ?? new Uint8Array(0))).toContain(TCP_OPTION_SACK_PERMITTED);
+    expect(acknowledgements.some((packet) => tcpOptionKinds(packet).includes(TCP_OPTION_SACK))).toBe(true);
   }, TEST_TIMEOUT_MS);
 
   test("sends small writes intact after the receiver's window closed", async () => {
@@ -201,6 +242,23 @@ describe("tcpip.js with the patched tcpip.wasm", () => {
     expect(tcpOptionKinds(syns[0] ?? new Uint8Array(0))).toContain(TCP_OPTION_WINDOW_SCALE);
   }, TEST_TIMEOUT_MS);
 
+  test("queues 96 KiB of writes that the peer has not acknowledged yet", async () => {
+    let acknowledging = true;
+    const { client, server } = await linkStacks({
+      // Once the connection is up nothing reaches the client, so whatever it sends stays unacknowledged.
+      toClient: (packet) => (acknowledging ? [packet] : []),
+    });
+    const accept = await acceptOne(server);
+    const accepted = accept();
+    const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+    await accepted;
+    acknowledging = false;
+
+    const write = connection.writable.getWriter().write(pattern(UNACKNOWLEDGED_BYTES));
+    const outcome = await Promise.race([write.then(() => "queued"), Bun.sleep(QUEUE_WAIT_MS).then(() => "waiting for acknowledgements")]);
+
+    expect(outcome).toBe("queued");
+  }, TEST_TIMEOUT_MS);
 });
 
 /** tcpip offers no handle on a stack's WebAssembly memory; the instantiation it awaits does. */
@@ -389,7 +447,7 @@ describe("tcpip.js with many connections sending at once", () => {
       pairs.push({ clientSide, serverSide });
     }
 
-    const sent = pattern(UNREAD_BYTES);
+    const sent = pattern(HOGGED_BYTES);
 
     for (const { serverSide } of pairs) {
       const writer = serverSide.writable.getWriter();

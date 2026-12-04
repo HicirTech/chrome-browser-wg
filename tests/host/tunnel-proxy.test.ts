@@ -12,6 +12,10 @@ import { BLOCKED_HOST, ECHO_HOST, ECHO_PORT, HTTP_BODY, startFakeWireGuardServer
 
 const TEST_TIMEOUT_MS = 30 * 1000;
 const AUTHORIZATION = basicAuthorization("wg-split", "test-password");
+const CONNECTED_HEAD = "HTTP/1.1 200 Connection Established\r\n\r\n";
+/** Far more than the socket buffers between the proxy and its client hold, so the proxy's writes have to wait. */
+const RELAYED_BYTES = 4 * 1024 * 1024;
+const CLIENT_PAUSE_MS = 300;
 
 const clientConfig = (server: FakeWireGuardServer, overrides: Partial<WgConfig> = {}): WgConfig => ({
   privateKey: generatePrivateKey(),
@@ -86,6 +90,43 @@ describe("tunnel and proxy over a local WireGuard server", () => {
     socket.destroy();
 
     expect(text).toBe("HTTP/1.1 200 Connection Established\r\n\r\nping");
+  }, TEST_TIMEOUT_MS);
+
+  test("relays 4 MiB each way intact while its client stops reading for a while", async () => {
+    const warnings: string[] = [];
+    const onWarning = (warning: Error): void => {
+      warnings.push(warning.name);
+    };
+    process.on("warning", onWarning);
+    const socket = await openProxyConnection(proxy);
+    const sent = Uint8Array.from({ length: RELAYED_BYTES }, (_, index) => index % 251);
+    const chunks: Buffer[] = [];
+    let receivedBytes = 0;
+    const allReceived = Promise.withResolvers<void>();
+    socket.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+      receivedBytes += chunk.byteLength;
+
+      if (receivedBytes >= CONNECTED_HEAD.length + RELAYED_BYTES) {
+        allReceived.resolve();
+      }
+    });
+
+    // The echo service sends everything back; with the client paused, the proxy's writes to it back up.
+    socket.pause();
+    socket.write(`CONNECT ${ECHO_HOST}:${ECHO_PORT} HTTP/1.1\r\nHost: ${ECHO_HOST}:${ECHO_PORT}\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+    socket.write(sent);
+    await Bun.sleep(CLIENT_PAUSE_MS);
+    socket.resume();
+    await allReceived.promise;
+    socket.destroy();
+    process.off("warning", onWarning);
+    const received = Buffer.concat(chunks);
+
+    expect(received.subarray(0, CONNECTED_HEAD.length).toString("latin1")).toBe(CONNECTED_HEAD);
+    expect(Buffer.compare(received.subarray(CONNECTED_HEAD.length), sent)).toBe(0);
+    // Each wait for 'drain' used to leave listeners on the socket until it closed.
+    expect(warnings).not.toContain("MaxListenersExceededWarning");
   }, TEST_TIMEOUT_MS);
 
   test("forwards a plain HTTP request in absolute form", async () => {
