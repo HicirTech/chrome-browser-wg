@@ -205,3 +205,5 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   derives the extension ID from the key that signed the CRX, and the package script refuses any other key. It is kept
   outside the repository and in the repository's `EXTENSION_KEY` secret. Losing it means a new key, so a new extension
   ID: update `key`, `EXTENSION_ID`, and reinstall everywhere.
+- Pushing a tag `v<version>` equal to `package.json`'s version runs `.github/workflows/release.yml` on Windows: type
+  check, tests, build, package with `EXTENSION_KEY`, then a GitHub release with the zip and its `.sha256`.

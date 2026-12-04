@@ -1,0 +1,58 @@
+name: Release
+
+# Pushing a tag v<version> that matches package.json builds, tests and packs WG Split on Windows, then publishes a
+# GitHub release with the zip. The EXTENSION_KEY secret holds the PEM private key behind EXTENSION_ID.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+
+      - name: Check the tag matches package.json
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME does not match package.json $version" }
+
+      - run: bun install --frozen-lockfile
+
+      - run: bun run typecheck
+
+      - run: bun test
+
+      - name: Build and package
+        env:
+          EXTENSION_KEY: ${{ secrets.EXTENSION_KEY }}
+        run: |
+          if (-not $env:EXTENSION_KEY) { throw "the EXTENSION_KEY secret is not set" }
+          $key = Join-Path $env:RUNNER_TEMP "extension-key.pem"
+          [IO.File]::WriteAllText($key, $env:EXTENSION_KEY)
+          try {
+            bun run package --key $key
+            if ($LASTEXITCODE -ne 0) { throw "packaging failed with exit code $LASTEXITCODE" }
+          } finally {
+            Remove-Item -LiteralPath $key -Force
+          }
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $zip = "release/wg-split-$version-windows-x64.zip"
+          $notes = "Download wg-split-$version-windows-x64.zip, extract all of it, double-click install.cmd and accept the UAC prompt, then choose Add extension in the browser. See the README's 'Install from a release'."
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --title "WG Split $version" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed with exit code $LASTEXITCODE" }
