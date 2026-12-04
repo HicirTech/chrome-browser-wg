@@ -28,10 +28,10 @@ index f756c7f..904cf9c 100644
  #define MEMP_NUM_TCP_PCB 256                          // Number of simultaneously active TCP PCBs
  #define MEMP_NUM_TCP_PCB_LISTEN 256                   // Number of simultaneously active listening TCP PCBs
 diff --git a/packages/tcpip/wasm/tcp.c b/packages/tcpip/wasm/tcp.c
-index cd80c1b..81e2092 100644
+index cd80c1b..615dbe8 100644
 --- a/packages/tcpip/wasm/tcp.c
 +++ b/packages/tcpip/wasm/tcp.c
-@@ -10,6 +10,13 @@ extern void connected_tcp_connection(struct tcp_pcb *conn);
+@@ -10,14 +10,32 @@ extern void connected_tcp_connection(struct tcp_pcb *conn);
  extern void closed_tcp_connection(struct tcp_pcb *conn);
  extern void receive_tcp_chunk(struct tcp_pcb *conn, const uint8_t *chunk, uint16_t length);
  extern void sent_tcp_chunk(struct tcp_pcb *conn, uint16_t length);
@@ -42,10 +42,72 @@ index cd80c1b..81e2092 100644
 +void err_tcp_callback(void *arg, err_t err) {
 +  failed_tcp_connection((struct tcp_pcb *)arg, err);
 +}
++
++// Stops lwIP from reporting anything more to JavaScript about a pcb JavaScript has let go of
++static void detach_tcp_connection(struct tcp_pcb *conn) {
++  tcp_arg(conn, NULL);
++  tcp_recv(conn, NULL);
++  tcp_sent(conn, NULL);
++  tcp_err(conn, NULL);
++}
  
  EXPORT("update_tcp_receive_buffer")
  void update_tcp_receive_buffer(struct tcp_pcb *conn, uint16_t length) {
-@@ -58,7 +65,12 @@ err_t recv_tcp_callback(void *arg, struct tcp_pcb *conn, struct pbuf *p, err_t e
+   tcp_recved(conn, length);
+ }
+ 
++// Returns the bytes lwIP queued, or 0 when it queued none but holds data of this connection in flight, whose
++// acknowledgement (sent_tcp_chunk) makes room. Otherwise returns the lwIP error: no acknowledgement will come, and
++// ERR_MEM means lwIP is out of the segments all connections share, so JavaScript offers the data again later
+ EXPORT("send_tcp_chunk")
+-uint16_t send_tcp_chunk(struct tcp_pcb *conn, uint8_t *chunk, uint16_t length) {
++int32_t send_tcp_chunk(struct tcp_pcb *conn, uint8_t *chunk, uint32_t length) {
+   uint16_t available_space = tcp_sndbuf(conn);
+ 
+   if (available_space == 0) {
+@@ -27,21 +45,24 @@ uint16_t send_tcp_chunk(struct tcp_pcb *conn, uint8_t *chunk, uint16_t length) {
+   uint16_t bytes_to_send = length < available_space ? length : available_space;
+ 
+   err_t result = tcp_write(conn, chunk, bytes_to_send, TCP_WRITE_FLAG_COPY);
+-  if (result != ERR_OK) {
++  if (result == ERR_MEM && (conn->unsent != NULL || conn->unacked != NULL)) {
+     return 0;
+   }
+-
+-  // Force sending chunks immediately
+-  err_t out_result = tcp_output(conn);
+-  if (out_result != ERR_OK) {
+-    return 0;
++  if (result != ERR_OK) {
++    return result;
+   }
+ 
++  // Send the queued bytes now; they stay queued if this fails, so offering them again would send them twice
++  tcp_output(conn);
++
+   return bytes_to_send;
+ }
+ 
+ EXPORT("close_tcp_connection")
+ err_t close_tcp_connection(struct tcp_pcb *conn) {
++  // tcp_close frees the pcb at once when it resets a connection with unread data, and later on its own otherwise;
++  // JavaScript has let go of the pcb before this call, so nothing may reach it afterwards
++  detach_tcp_connection(conn);
+   return tcp_close(conn);
+ }
+ 
+@@ -55,10 +76,23 @@ err_t recv_tcp_callback(void *arg, struct tcp_pcb *conn, struct pbuf *p, err_t e
+   // TODO: review this logic (should we half-close?)
+   if (p == NULL) {
+     closed_tcp_connection(conn);
++
++    // When our FIN went out first, the connection is over: lwIP frees the pcb by itself after TIME_WAIT, or sooner
++    // when it runs short of pcbs, and reports neither, so JavaScript lets go of it now
++    if (conn->state != CLOSE_WAIT) {
++      detach_tcp_connection(conn);
++      failed_tcp_connection(conn, ERR_CLSD);
++    }
++
      return ERR_OK;
    }
  
@@ -59,7 +121,7 @@ index cd80c1b..81e2092 100644
    pbuf_free(p);
  
    return ERR_OK;
-@@ -82,6 +94,10 @@ err_t accept_callback(void *arg, struct tcp_pcb *conn, err_t err) {
+@@ -82,6 +116,10 @@ err_t accept_callback(void *arg, struct tcp_pcb *conn, err_t err) {
    // Set a sent callback to handle outgoing data acknowledgements
    tcp_sent(conn, sent_callback);
  
@@ -70,7 +132,7 @@ index cd80c1b..81e2092 100644
    return ERR_OK;
  }
  
-@@ -142,6 +158,10 @@ struct tcp_pcb *create_tcp_connection(uint8_t *host, int port) {
+@@ -142,6 +180,10 @@ struct tcp_pcb *create_tcp_connection(uint8_t *host, int port) {
    ip4_addr_t ipaddr;
    IP4_ADDR(&ipaddr, host[0], host[1], host[2], host[3]);
  

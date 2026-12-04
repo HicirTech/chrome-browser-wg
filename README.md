@@ -120,7 +120,12 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   - copies each tun packet into a pbuf lwIP owns and frees the binding's buffer, which leaked;
   - sends chained packets, and delivers reassembled UDP datagrams, in one piece;
   - raises the TCP receive window from 5,840 bytes to 512 KiB, with window scaling;
-  - reports a connection lwIP resets or aborts to JavaScript (`failed_tcp_connection`); before, nothing did.
+  - reports a connection lwIP resets or aborts to JavaScript (`failed_tcp_connection`); before, nothing did;
+  - stops reporting on a connection once JavaScript has closed it, or once lwIP finishes a close our side began, since
+    lwIP then frees the pcb on its own and reuses it for a newer connection;
+  - has `send_tcp_chunk` return lwIP's `ERR_MEM` when lwIP is out of the segments all connections share and nothing of
+    the connection is in flight; its 0 made the send wait forever for an acknowledgement. Bytes lwIP queued count as
+    sent even if sending them right away fails, so they are never queued twice.
 - To rebuild `tcpip.wasm`, extract WASI SDK 34 (`wasi-sdk-34.0-x86_64-windows.tar.gz` from
   [WebAssembly/wasi-sdk](https://github.com/WebAssembly/wasi-sdk/releases)) and run
   `bun scripts/build-tcpip-wasm.ts --wasi-sdk <folder>`. It clones both source trees, applies the patch and compiles
@@ -132,7 +137,13 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   - a TCP send frees its copy of the data once every byte is queued, which it never did;
   - a stack gets `close()`, which stops the timer that otherwise keeps it alive; the tunnel calls it when it closes;
   - a connection reported as reset or aborted fails its pending connect, read and write and stays away from
-    WebAssembly from then on. Before, it waited forever, and closing it handed lwIP a pcb lwIP had already freed.
+    WebAssembly from then on. Before, it waited forever, and closing it handed lwIP a pcb lwIP had already freed;
+  - a connection lets go of its pcb when it closes, so a second close does nothing. Before, closing a connection that
+    had unread data twice freed its pcb twice: every newer connection then got that same pcb, and lwIP looped forever;
+  - a close lwIP completes after our side shut down writing ends the readable after the data already received,
+    instead of failing it and dropping that data;
+  - a connection attempt fails at once when lwIP has no free pcb, instead of waiting forever;
+  - a send that finds lwIP out of segments offers its data again 10 ms later, where it used to wait forever.
 
   `scripts/patch-tcpip-js.ts` makes exactly these changes, and its header explains how to regenerate the patch.
 - `tests/host/tcpip-stack.test.ts` covers each change to tcpip.js, and every case fails with the published package.

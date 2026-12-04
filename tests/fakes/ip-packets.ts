@@ -2,6 +2,7 @@
 
 const IPV4_HEADER_BYTES = 20;
 const PROTOCOL_TCP = 6;
+const TCP_FLAG_FIN = 0x01;
 const TCP_FLAG_SYN = 0x02;
 const TCP_FLAG_RST = 0x04;
 const TCP_OPTION_END = 0;
@@ -31,6 +32,7 @@ export const ipv4Packet = (fields: Partial<Ipv4PacketFields> = {}): Uint8Array =
 };
 
 const readUint16 = (bytes: Uint8Array, offset: number): number => ((bytes[offset] ?? 0) << 8) | (bytes[offset + 1] ?? 0);
+const readUint32 = (bytes: Uint8Array, offset: number): number => readUint16(bytes, offset) * 0x10000 + readUint16(bytes, offset + 2);
 
 /** RFC 1071 sum of 16-bit words, an odd last byte padded with zero, folded to 16 bits. */
 const onesComplementSum = (bytes: Uint8Array, start: number, end: number, initial = 0): number => {
@@ -60,6 +62,12 @@ const hasTcpFlag = (packet: Uint8Array, flag: number): boolean =>
 export const isTcpSyn = (packet: Uint8Array): boolean => hasTcpFlag(packet, TCP_FLAG_SYN);
 
 export const isTcpReset = (packet: Uint8Array): boolean => hasTcpFlag(packet, TCP_FLAG_RST);
+
+export const isTcpFin = (packet: Uint8Array): boolean => hasTcpFlag(packet, TCP_FLAG_FIN);
+
+export const tcpSequenceNumber = (packet: Uint8Array): number => readUint32(packet, headerLength(packet) + 4);
+
+export const tcpAcknowledgementNumber = (packet: Uint8Array): number => readUint32(packet, headerLength(packet) + 8);
 
 /** The advertised window as it appears on the wire, before any window scaling. */
 export const tcpWindowField = (packet: Uint8Array): number => readUint16(packet, headerLength(packet) + 14);

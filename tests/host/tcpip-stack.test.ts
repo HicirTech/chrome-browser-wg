@@ -8,10 +8,13 @@ import { createStack, type NetworkStack, type TcpConnection } from "tcpip";
 import {
   fragmentIpv4,
   hasValidTcpChecksum,
+  isTcpFin,
   isTcpReset,
   isTcpSyn,
+  tcpAcknowledgementNumber,
   tcpOptionKinds,
   tcpPayloadLength,
+  tcpSequenceNumber,
   tcpWindowField,
 } from "../fakes/ip-packets";
 import { linkStacks, SERVER_ADDRESS, type PacketHook } from "../fakes/linked-stacks";
@@ -36,6 +39,15 @@ const GC_PAUSE_MS = 20;
 const CLOSED_PORT = 10;
 /** A refused attempt is reported at once; before the patch it never was. */
 const FAST_FAILURE_MS = 2000;
+/** More than a connection's readable buffers (one 1448-byte segment): the rest stays unread, so closing resets. */
+const UNREAD_BYTES = 64 * 1024;
+/** Each queues a full send buffer, 33 segments, that the peer never acknowledges; together they need more than the
+ *  1,024 segments (MEMP_NUM_TCP_SEG) a stack's connections share, so the last ones find none left. */
+const SEGMENT_HOGGING_CONNECTIONS = 40;
+/** The last connections above, which find no segment for their first write. */
+const STARVED_CONNECTIONS = 4;
+/** Closing these with data still unread resets them, which frees their segments at once. */
+const FREED_CONNECTIONS = 20;
 
 /** Bytes 0, 1, ... 250, 0, 1, ...: a byte that goes missing or moves shows at its offset. */
 const pattern = (length: number): Uint8Array => Uint8Array.from({ length }, (_, index) => index % 251);
@@ -64,6 +76,8 @@ const readAll = async (connection: TcpConnection): Promise<Uint8Array> => {
   return new Uint8Array(Buffer.concat(chunks));
 };
 
+/** For more than one connection, call the returned function before connecting: tcpip.js's listener drops a connection
+ *  that arrives while it is between two reads. */
 const acceptOne = async (stack: NetworkStack): Promise<() => Promise<TcpConnection>> => {
   const listener = await stack.tcp.listen({ port: PORT });
   const iterator = listener[Symbol.asyncIterator]();
@@ -186,6 +200,7 @@ describe("tcpip.js with the patched tcpip.wasm", () => {
     expect(syns.length).toBeGreaterThan(0);
     expect(tcpOptionKinds(syns[0] ?? new Uint8Array(0))).toContain(TCP_OPTION_WINDOW_SCALE);
   }, TEST_TIMEOUT_MS);
+
 });
 
 /** tcpip offers no handle on a stack's WebAssembly memory; the instantiation it awaits does. */
@@ -280,6 +295,72 @@ describe("tcpip.js with connections that end abnormally", () => {
     expect(await outcomeOf(connection.close())).toBe("succeeded");
   }, TEST_TIMEOUT_MS);
 
+  test("leaves newer connections intact when a connection with unread data is closed twice", async () => {
+    const { client, server } = await linkStacks();
+    const accept = await acceptOne(server);
+    const first = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+    const firstServerSide = await accept();
+
+    // The write resolves only after the client acknowledged data it has not read, so closing makes lwIP reset the
+    // connection and free its pcb at once. A second close that reached lwIP would free the pcb again, and every newer
+    // connection would then get that same pcb.
+    await firstServerSide.writable.getWriter().write(new Uint8Array(UNREAD_BYTES));
+    await first.close();
+    await first.close();
+
+    const sent = [pattern(10_000), pattern(20_000)];
+    const newer = [];
+
+    for (const data of sent) {
+      const accepted = accept();
+      const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+      const writer = (await accepted).writable.getWriter();
+      await writer.write(data);
+      await writer.close();
+      newer.push(connection);
+    }
+
+    const received = await Promise.all(newer.map(readAll));
+
+    expect(firstDifference(received[0] ?? new Uint8Array(0), sent[0] ?? new Uint8Array(0))).toBe(-1);
+    expect(firstDifference(received[1] ?? new Uint8Array(0), sent[1] ?? new Uint8Array(0))).toBe(-1);
+  }, TEST_TIMEOUT_MS);
+
+  test("keeps the data received before the peer closed when our side shuts down writing afterwards", async () => {
+    let finEnd: number | null = null;
+    const finAcknowledged = Promise.withResolvers<void>();
+    const { client, server } = await linkStacks({
+      toClient: (packet) => {
+        if (isTcpFin(packet)) {
+          finEnd = (tcpSequenceNumber(packet) + tcpPayloadLength(packet) + 1) % 2 ** 32;
+        }
+
+        return [packet];
+      },
+      toServer: (packet) => {
+        if (finEnd !== null && tcpAcknowledgementNumber(packet) === finEnd) {
+          finAcknowledged.resolve();
+        }
+
+        return [packet];
+      },
+    });
+    const accept = await acceptOne(server);
+    const accepted = accept();
+    const connection = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+    const writer = (await accepted).writable.getWriter();
+    const sent = pattern(UNREAD_BYTES);
+
+    await writer.write(sent);
+    await writer.close();
+    await finAcknowledged.promise;
+    // Nothing is read yet. lwIP holds the connection in CLOSE_WAIT, so shutting down writing now ends it, and lwIP
+    // reports that close; before the patch, that failed the readable and dropped the data it still held.
+    await connection.writable.getWriter().close();
+
+    expect(firstDifference(await readAll(connection), sent)).toBe(-1);
+  }, TEST_TIMEOUT_MS);
+
   test("fails a connection attempt the peer refuses at once", async () => {
     const { client } = await linkStacks();
     const started = performance.now();
@@ -287,5 +368,43 @@ describe("tcpip.js with connections that end abnormally", () => {
 
     expect(attempt).toBe("tcp failed to connect");
     expect(performance.now() - started).toBeLessThan(FAST_FAILURE_MS);
+  }, TEST_TIMEOUT_MS);
+});
+
+describe("tcpip.js with many connections sending at once", () => {
+  test("sends a write that found lwIP out of segments once other connections free theirs", async () => {
+    let holding = true;
+    const { client, server } = await linkStacks({
+      // Until released, nothing the server sends arrives, so the segments it queues stay taken.
+      toClient: (packet) => (holding && tcpPayloadLength(packet) > 0 ? [] : [packet]),
+    });
+    const accept = await acceptOne(server);
+    const pairs: { readonly clientSide: TcpConnection; readonly serverSide: TcpConnection }[] = [];
+
+    for (let index = 0; index < SEGMENT_HOGGING_CONNECTIONS; index += 1) {
+      const accepted = accept();
+      const clientSide = await client.tcp.connect({ host: SERVER_ADDRESS, port: PORT });
+      const serverSide = await accepted;
+      await clientSide.writable.getWriter().write(new Uint8Array(UNREAD_BYTES));
+      pairs.push({ clientSide, serverSide });
+    }
+
+    const sent = pattern(UNREAD_BYTES);
+
+    for (const { serverSide } of pairs) {
+      const writer = serverSide.writable.getWriter();
+      // The freed connections' writes fail when they are reset below.
+      void writer
+        .write(sent)
+        .then(() => writer.close())
+        .catch(() => undefined);
+    }
+
+    // Every segment is taken now. Resetting the first connections frees theirs; then let packets through again.
+    await Promise.all(pairs.slice(0, FREED_CONNECTIONS).map(({ serverSide }) => serverSide.close()));
+    holding = false;
+    const received = await Promise.all(pairs.slice(-STARVED_CONNECTIONS).map(({ clientSide }) => readAll(clientSide)));
+
+    expect(received.map((data) => firstDifference(data, sent))).toEqual(new Array(STARVED_CONNECTIONS).fill(-1));
   }, TEST_TIMEOUT_MS);
 });
