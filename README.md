@@ -68,7 +68,7 @@ step 1.
    host; the browser answers "Specified native messaging host not found." Running `register` again from an
    ordinary terminal fixes it.
 3. Open `chrome://extensions` or `edge://extensions`, turn on developer mode, choose **Load unpacked**, and pick the
-   `extension` folder. The extension ID is fixed at `ckagfcoapmogddbnmlkjjjanmfmmnhcb`, the only ID the host accepts.
+   `extension` folder. The extension ID is fixed at `gplmmlaiobojbkocfkgdjabogemnidac`, the only ID the host accepts.
 4. Open the extension's settings page and import the `.conf` file.
 
 To undo the registration, run `wg-split-host.exe unregister`.
@@ -160,3 +160,14 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
   from `chacha20poly1305.c` next to it; @noble/ciphers' JavaScript, which it replaced, took 40% of the host's CPU time
   in a download. To rebuild it, run `bun scripts/build-chacha20poly1305-wasm.ts --wasi-sdk <folder>` with the same
   WASI SDK; it rebuilds the checked-in file byte for byte.
+
+## Release
+
+- `bun run package --key <file>` builds, then writes `release/wg-split-<version>/` (the host, `wg-split.crx`,
+  `install.cmd`, `uninstall.cmd`), the same files as `release/wg-split-<version>-windows-x64.zip`, and that zip's
+  SHA-256. `scripts/crx.ts` signs the CRX3 package and `scripts/zip.ts` writes both zips, byte for byte the same for
+  the same input.
+- The key is the RSA private key, in PEM, whose public half is `key` in `src/extension/manifest.json`: the browser
+  derives the extension ID from the key that signed the CRX, and the package script refuses any other key. It is kept
+  outside the repository and in the repository's `EXTENSION_KEY` secret. Losing it means a new key, so a new extension
+  ID: update `key`, `EXTENSION_ID`, and reinstall everywhere.

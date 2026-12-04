@@ -8,6 +8,7 @@ import { blake2s } from "@noble/hashes/blake2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from "node:crypto";
 
+import { concatBytes } from "../../shared/bytes";
 import { chacha20poly1305Open, chacha20poly1305Seal } from "./chacha20poly1305";
 import { MAC_LENGTH, TIMESTAMP_LENGTH } from "./constants";
 
@@ -30,18 +31,6 @@ const NANOSECOND_WHITENER_MASK = 0xffffff;
 const encoder = new TextEncoder();
 
 export const utf8 = (text: string): Uint8Array => encoder.encode(text);
-
-export const concatBytes = (...parts: readonly Uint8Array[]): Uint8Array => {
-  const joined = new Uint8Array(parts.reduce((total, part) => total + part.byteLength, 0));
-  let offset = 0;
-
-  for (const part of parts) {
-    joined.set(part, offset);
-    offset += part.byteLength;
-  }
-
-  return joined;
-};
 
 export const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
   left.byteLength === right.byteLength && left.every((byte, index) => byte === right[index]);

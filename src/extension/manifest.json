@@ -3,7 +3,7 @@
   "name": "WG Split",
   "description": "按网站或全局，把浏览器流量送进 WireGuard 隧道；隧道由本地配套客户端运行。",
   "minimum_chrome_version": "116",
-  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7BBhntKEwYRydHcBgUqh+WjxIICqBdkZpWqxzeA1+1JesnchlsoL9J2Iyi4xeLjLfsc/JhYFkURzs/zhZ3kEXgdbingOrFaKXuh6njvD0+Y5Zx/XGZPDVd+VaUpLfx5f06ZEOcxVJLj8jI4wVaygYeK9LM9N+KYyekVQ6O9+z5UAhqDsj6wpEoQRBP/8LQh0GAkSVESiFMRtoC5gqCvmzuOFBD0nWoSLGoS0Jt8j9qGSQAWUVj4n/nSC0GSRRaSwLauXa1Bw/2AErvmXJEVnEcGctskpBCp6AivkKCoYa+u5KnO0Xk3PP5WKCmwfOGRusEzxL3hjEi725U2hP9mQoQIDAQAB",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqv68zTVQ39L+UDDV57NjK1YdMGmOWjGmEQMIaKgifyN+Sgm23T1BhhO0AFEXwKBaCTBws42aY3Rhy6tu07RZoCtcGYRTz+tG+0CqkL9Zcf4mzFIP+SJ4bbZDjhUZS1ZmaooAfbqMNcrCRCCAIgZ9Go/PXAxEEP3gRw8sQPr0ws+U8oYMfHad9R8cx4q0ldl1YtPTyKLtZZtWRAwcSF3BKlTqBMCCBQ2aZQJw1PF1ca5vvGdlLRwVSM2U3vFriE1CoAJMiE8QVnleXPMYAoWTTQ9PXJ3JncuL2u3KEpq6uKmITJIaJ0AhKKy1VPIXWYVOrOyo+0STafMtemYgPUrf0wIDAQAB",
   "permissions": [
     "nativeMessaging",
     "proxy",
