@@ -8,7 +8,7 @@ import { openTunnel, TunnelError, type Tunnel } from "../../src/host/tunnel/tunn
 import type { WgConfig } from "../../src/host/wg-config";
 import { generatePrivateKey } from "../../src/host/wireguard/crypto";
 import { PROXY_PRIMING_HOST, PROXY_PRIMING_STATUS } from "../../src/shared/host-protocol";
-import { ECHO_HOST, ECHO_PORT, HTTP_BODY, startFakeWireGuardServer, type FakeWireGuardServer } from "../fakes/wireguard-server";
+import { BLOCKED_HOST, ECHO_HOST, ECHO_PORT, HTTP_BODY, startFakeWireGuardServer, type FakeWireGuardServer } from "../fakes/wireguard-server";
 
 const TEST_TIMEOUT_MS = 30 * 1000;
 const AUTHORIZATION = basicAuthorization("wg-split", "test-password");
@@ -121,6 +121,18 @@ describe("tunnel and proxy over a local WireGuard server", () => {
     expect((failure as TunnelError).kind).toBe("dns_failed");
     expect((failure as TunnelError).message).toBe("missing.test does not exist");
     expect((await reply).startsWith("HTTP/1.1 502 Bad Gateway")).toBe(true);
+  }, TEST_TIMEOUT_MS);
+
+  test("refuses at once a name the tunnel's DNS blocks with 0.0.0.0, and the proxy answers 403", async () => {
+    const refusal = await tunnel.connect(BLOCKED_HOST, ECHO_PORT).catch((cause: unknown) => cause);
+    const socket = await openProxyConnection(proxy);
+    const reply = readUntil(socket, () => false);
+    socket.write(`CONNECT ${BLOCKED_HOST}:443 HTTP/1.1\r\nHost: ${BLOCKED_HOST}:443\r\nProxy-Authorization: ${AUTHORIZATION}\r\n\r\n`);
+
+    expect(refusal).toBeInstanceOf(TunnelError);
+    expect((refusal as TunnelError).kind).toBe("address_not_allowed");
+    expect((refusal as TunnelError).message).toBe(`${BLOCKED_HOST} resolves to 0.0.0.0, which cannot be reached through the tunnel`);
+    expect((await reply).startsWith("HTTP/1.1 403 Forbidden")).toBe(true);
   }, TEST_TIMEOUT_MS);
 });
 

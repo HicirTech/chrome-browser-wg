@@ -99,6 +99,8 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 ## Limitations
 
 - The tunnel stack is IPv4 only. Sites with no IPv4 address cannot be routed.
+- A name the tunnel's DNS server answers with `0.0.0.0` or a loopback address, as ad-blocking DNS servers do for the
+  names they block, fails at once with a 403 instead of waiting out the 15-second connect timeout.
 - WebRTC does not use the proxy, so a page can still learn the real address that way.
 - From mainland China, plain WireGuard is often interfered with; nothing here disguises it.
 - `wg-split-host.exe` is large (about 86 MB) because the Bun runtime is compiled in.

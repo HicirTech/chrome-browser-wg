@@ -1,6 +1,6 @@
 /** A WireGuard server for end-to-end tests: the fake responder on a real localhost UDP socket, in front of a second
- *  tcpip.js stack at 10.8.0.1 that offers DNS (echo.test → 10.8.0.1), a TCP echo service on port 7 and an HTTP
- *  service on port 80. */
+ *  tcpip.js stack at 10.8.0.1 that offers DNS (echo.test → 10.8.0.1, and blocked.test → 0.0.0.0 as a DNS filter
+ *  answers for a name it blocks), a TCP echo service on port 7 and an HTTP service on port 80. */
 
 import { createDns } from "@tcpip/dns";
 import { createStack, type TcpConnection } from "tcpip";
@@ -12,6 +12,7 @@ import { createFakeResponder } from "./wireguard-responder";
 
 export const SERVER_TUNNEL_ADDRESS = "10.8.0.1";
 export const ECHO_HOST = "echo.test";
+export const BLOCKED_HOST = "blocked.test";
 export const ECHO_PORT = 7;
 export const HTTP_PORT = 80;
 export const HTTP_BODY = "hello through the tunnel";
@@ -109,8 +110,17 @@ export const startFakeWireGuardServer = async (): Promise<FakeWireGuardServer> =
 
   const { serve } = await createDns(stack.udp);
   await serve({
-    request: async ({ name, type }) =>
-      type === "A" && name === ECHO_HOST ? { type: "A", ip: SERVER_TUNNEL_ADDRESS, ttl: 60 } : undefined,
+    request: async ({ name, type }) => {
+      if (type !== "A") {
+        return undefined;
+      }
+
+      if (name === ECHO_HOST) {
+        return { type: "A", ip: SERVER_TUNNEL_ADDRESS, ttl: 60 };
+      }
+
+      return name === BLOCKED_HOST ? { type: "A", ip: "0.0.0.0", ttl: 60 } : undefined;
+    },
   });
   await serveEcho(stack);
   await serveHttp(stack);

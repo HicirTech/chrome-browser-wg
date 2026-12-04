@@ -6,7 +6,7 @@ import { lookup } from "node:dns/promises";
 import { createStack, type TcpConnection } from "tcpip";
 
 import { describeError, TimeoutError, withTimeout } from "../../shared/timeout";
-import { cidrContains, isIpv4, parseIpAddress } from "../net/ip-address";
+import { cidrContains, isIpv4, parseIpAddress, type CidrRange } from "../net/ip-address";
 import type { WgConfig } from "../wg-config";
 import { deriveHandshakeKeys } from "../wireguard/handshake";
 import { createPeer, TICK_INTERVAL_MS, type Peer, type PeerEvent, type PeerStats } from "../wireguard/peer";
@@ -17,6 +17,12 @@ import { clampMssInPlace, mssForMtu } from "./mss-clamp";
 /** Four initiations: long enough for a slow path, short enough to report a dead server promptly. */
 export const HANDSHAKE_WAIT_MS = 20 * 1000;
 export const CONNECT_TIMEOUT_MS = 15 * 1000;
+/** Addresses nothing behind the tunnel has: 0.0.0.0/8, which DNS filters answer for the names they block, and
+ *  loopback. Dialing them would only end after CONNECT_TIMEOUT_MS, holding one of the browser's proxy connections. */
+const UNREACHABLE_RANGES: readonly CidrRange[] = [
+  { address: Uint8Array.of(0, 0, 0, 0), prefixLength: 8 },
+  { address: Uint8Array.of(127, 0, 0, 0), prefixLength: 8 },
+];
 
 export type TunnelErrorKind = "endpoint_unresolved" | "handshake_timeout" | "dns_failed" | "address_not_allowed" | "connect_timeout";
 
@@ -176,6 +182,11 @@ export const openTunnel = async (config: WgConfig, options: TunnelOptions): Prom
 
     if (bytes === null || !isIpv4(bytes)) {
       throw new TunnelError("address_not_allowed", `${host} has no IPv4 address; the tunnel stack is IPv4-only`);
+    }
+
+    if (UNREACHABLE_RANGES.some((range) => cidrContains(range, bytes))) {
+      const named = address === host ? address : `${host} resolves to ${address}, which`;
+      throw new TunnelError("address_not_allowed", `${named} cannot be reached through the tunnel`);
     }
 
     if (!config.allowedIps.some((range) => cidrContains(range, bytes))) {
