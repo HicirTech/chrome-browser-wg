@@ -100,7 +100,7 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 
 - The tunnel stack is IPv4 only. Sites with no IPv4 address cannot be routed.
 - WireGuard's encryption and the TCP/IP stack run in the host's one JavaScript thread, so one CPU core bounds the
-  tunnel: on a Ryzen 7 9800X3D a download reaches about 250 Mbit/s.
+  tunnel: on a Ryzen 7 9800X3D a download reaches about 400 Mbit/s.
 - One upload connection reaches about 130 Mbit/s at a 10 ms round trip. lwIP keeps at most 128 KiB unacknowledged:
   with 512 KiB it sent bursts that lost packets, and its Reno recovery, which ignores SACKs, then stalled for seconds.
 - A name the tunnel's DNS server answers with `0.0.0.0` or a loopback address, as ad-blocking DNS servers do for the
@@ -115,8 +115,8 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 ## Development
 
 - `bun test` runs every test. `bun run typecheck` runs the TypeScript checker. `bun run dev` rebuilds on change.
-- Crypto tests compare against independent implementations: OpenSSL (through Node), Python's `hashlib`, and the
-  RFC 7748 vectors.
+- Crypto tests compare against independent implementations: OpenSSL (through Node), Python's `hashlib`, the RFC 7748
+  and RFC 8439 vectors, and @noble/ciphers.
 - `tests/fakes/wireguard-server.ts` is a WireGuard server on a real localhost UDP socket in front of a second
   tcpip.js stack. `tests/host/tunnel-proxy.test.ts` runs proxy → tunnel → server → DNS, echo and HTTP services end
   to end.
@@ -156,3 +156,7 @@ Each command prints one JSON object. Exit codes: `0` success, `2` check failed, 
 
   `scripts/patch-tcpip-js.ts` makes exactly these changes, and its header explains how to regenerate the patch.
 - `tests/host/tcpip-stack.test.ts` covers each change to tcpip.js, and every case fails with the published package.
+- `src/host/wireguard/chacha20poly1305.wasm` is the ChaCha20-Poly1305 every WireGuard packet goes through, compiled
+  from `chacha20poly1305.c` next to it; @noble/ciphers' JavaScript, which it replaced, took 40% of the host's CPU time
+  in a download. To rebuild it, run `bun scripts/build-chacha20poly1305-wasm.ts --wasi-sdk <folder>` with the same
+  WASI SDK; it rebuilds the checked-in file byte for byte.

@@ -36,7 +36,7 @@ export interface TcpipWasmBuild {
   readonly output: string;
 }
 
-const run = async (command: readonly string[]): Promise<string> => {
+export const run = async (command: readonly string[]): Promise<string> => {
   const child = Bun.spawn([...command], { stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).text(),

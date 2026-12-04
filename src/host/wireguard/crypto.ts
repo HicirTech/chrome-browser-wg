@@ -1,12 +1,14 @@
 /** WireGuard's primitives (whitepaper section 5.4): BLAKE2s hashes and MACs, HKDF over HMAC-BLAKE2s, ChaCha20-
  *  Poly1305 with counter nonces, XChaCha20-Poly1305 for cookies, X25519 and TAI64N timestamps. Bun has no BLAKE2s
- *  or ChaCha20-Poly1305, so those come from @noble; X25519 is Bun's own. */
+ *  or ChaCha20-Poly1305: ChaCha20-Poly1305, which every packet takes, is our own WebAssembly build, the rest comes
+ *  from @noble; X25519 is Bun's own. */
 
-import { chacha20poly1305, xchacha20poly1305 } from "@noble/ciphers/chacha.js";
+import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { blake2s } from "@noble/hashes/blake2.js";
 import { hmac } from "@noble/hashes/hmac.js";
 import { createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, type KeyObject } from "node:crypto";
 
+import { chacha20poly1305Open, chacha20poly1305Seal } from "./chacha20poly1305";
 import { MAC_LENGTH, TIMESTAMP_LENGTH } from "./constants";
 
 export const EMPTY = new Uint8Array(0);
@@ -70,17 +72,20 @@ export const kdf3 = (chainingKey: Uint8Array, input: Uint8Array): [Uint8Array, U
   return [first, second, expand(prk, second, 3)];
 };
 
+// One nonce for every call: chacha20poly1305Seal and chacha20poly1305Open copy it before they return, and allocating
+// it took about as long per packet as the copies of the packet itself.
+const counterNonceBytes = new Uint8Array(AEAD_NONCE_LENGTH);
+const counterNonceView = new DataView(counterNonceBytes.buffer);
+
 /** 32 zero bits followed by the counter as a 64-bit little-endian integer. */
 const counterNonce = (counter: number): Uint8Array => {
-  const nonce = new Uint8Array(AEAD_NONCE_LENGTH);
-  const view = new DataView(nonce.buffer);
-  view.setUint32(4, counter >>> 0, true);
-  view.setUint32(8, Math.floor(counter / 2 ** 32), true);
-  return nonce;
+  counterNonceView.setUint32(4, counter >>> 0, true);
+  counterNonceView.setUint32(8, Math.floor(counter / 2 ** 32), true);
+  return counterNonceBytes;
 };
 
 export const aeadSeal = (key: Uint8Array, counter: number, plaintext: Uint8Array, aad: Uint8Array): Uint8Array =>
-  chacha20poly1305(key, counterNonce(counter), aad).encrypt(plaintext);
+  chacha20poly1305Seal(key, counterNonce(counter), plaintext, aad);
 
 /** null when the ciphertext does not authenticate. */
 export const aeadOpen = (
@@ -88,13 +93,7 @@ export const aeadOpen = (
   counter: number,
   ciphertext: Uint8Array,
   aad: Uint8Array,
-): Uint8Array | null => {
-  try {
-    return chacha20poly1305(key, counterNonce(counter), aad).decrypt(ciphertext);
-  } catch {
-    return null;
-  }
-};
+): Uint8Array | null => chacha20poly1305Open(key, counterNonce(counter), ciphertext, aad);
 
 /** null when the ciphertext does not authenticate. */
 export const xaeadOpen = (
